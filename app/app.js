@@ -31,6 +31,7 @@ const plantillaAccionRoutes = require('./routes/plantillaAccionRoutes');
 const userPermissionRoutes = require('./routes/userPermissionRoutes')
 const rolePermissionRoutes = require('./routes/rolePermissionsRoutes')
 const fileRoutes = require('./routes/fileRoutes');
+const dashboardRoutes = require('./routes/dashboardRoutes');
 
 
 //TODO: Put every route file here. App.use('api/test', test);
@@ -50,6 +51,7 @@ App.use('/api/correo', correoRoutes);
 App.use('/api/userPermission', userPermissionRoutes);
 App.use('/api/rolePermission', rolePermissionRoutes);
 App.use('/api/files', fileRoutes);
+App.use('/api/dashboard', dashboardRoutes);
 App.use('/api/horario', require('./routes/horarioDisponibilidadRoutes'));
 App.use('/api/cargas/importar', require('./routes/cargaImportRoutes'));
 

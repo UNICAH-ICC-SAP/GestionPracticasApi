@@ -79,6 +79,73 @@ Requiere Node.js 22.3 o posterior, instalar dependencias con `npm ci` y disponer
 la columna `detalle_periodo.observacion` (ver migración anterior). Las rutas
 `POST /api/cargas/importar/preview`, `/confirm` y `/excel` requieren sesión de administrador.
 
+## Informe estadístico de inicio
+
+`GET /api/dashboard/resumen` requiere una sesión válida de administrador y el permiso
+`VIEW_HOME`. La ruta utiliza controlador y servicio; ambos niveles de acceso impiden
+que docentes o alumnos consulten el informe general, incluso si tienen el permiso `VIEW_HOME`.
+El informe de administración incluye todas las ternas. Los parámetros del navegador
+no cambian el rol ni el alcance del informe.
+La respuesta contiene únicamente datos agregados y fechas, sin archivos ni URLs de GCP.
+
+`GET /api/dashboard/docente` requiere sesión de docente y el permiso `VIEW_HOME`.
+Consulta únicamente las ternas asignadas al docente autenticado; ignora identificadores
+de otros docentes enviados por el navegador. Agrupa las asignaciones por coordinador,
+revisor de estilos y revisor técnico, con totales, ternas en curso, ternas en revisión,
+listas para defensa y monografías pendientes del turno del docente. Las asignaciones
+repetidas de una misma terna y rol no aumentan el conteo.
+
+Una monografía pendiente del docente debe pertenecer a una terna en revisión, estar
+subida y pendiente de aprobación, sin cambios esperando al alumno, y encontrarse en
+la etapa que corresponde al rol de ese docente. Se consulta la última versión del
+archivo; una sustitución aún no subida no recupera la aprobación ni la revisión de
+una versión anterior. Los pendientes de otro revisor y las monografías ya aprobadas
+para defensa no forman parte de ese contador. Los archivos antiguos sin historial
+siguen comenzando por técnico, según las reglas de entrega y revisión.
+
+`GET /api/dashboard/alumno` requiere sesión de alumno y el permiso `VIEW_HOME`.
+Utiliza exclusivamente el identificador del alumno autenticado. Cuenta los ocho tipos
+de documento de la pantalla de documentación: seis entregados por el alumno y dos
+por docentes. Por cada tipo se toma el último archivo registrado. Los documentos sin
+subida confirmada o con cambios solicitados se consideran pendientes; los subidos que
+esperan aprobación o ya están aprobados se consideran enviados. Se muestra aparte
+cuántos fueron aprobados y qué pendientes corresponden a alumnos o docentes.
+
+El resumen personal indica la etapa actual de la monografía y consulta el docente
+asignado a ese rol en la terna activa. Las observaciones proceden del historial de
+revisión del archivo; diferencia el último cambio pendiente de los comentarios
+históricos. No elige un revisor cuando hay varias ternas activas o una asignación
+ambigua. Los envíos fallidos o incompletos nunca recuperan la aprobación de archivos
+anteriores. Los perfiles de administración y docentes no pueden usar esta ruta.
+
+El esquema actual no registra la realización ni la fecha de supervisión. El informe
+devuelve `supervision.realizada: null` y muestra «Sin registro de supervisión»;
+la Solicitud de Práctica y la Constancia de Finalización no prueban por sí mismas
+que se haya efectuado una supervisión. Queda por definir la fuente de confirmación
+antes de registrar o inferir ese estado.
+
+El período vigente se determina por las fechas inclusivas y el día de Honduras.
+Si no hay uno vigente, se muestra el próximo; si no hay próximos, el último finalizado.
+Sin períodos registrados, se devuelve `periodo: null` y se conservan las estadísticas.
+Las ternas no tienen relación con un período en el modelo actual: los indicadores
+incluyen todos los registros accesibles, sin atribuirlos al período mostrado.
+
+Los indicadores separan las ternas en curso (estado 2), en revisión (estado 3), listas
+para defensa y ya agendadas (estado 4). Una terna está lista cuando su última monografía
+está `UPLOADED`, `DELIVERED`, en etapa `defensa` y aún no tiene una defensa agendada.
+Las revisiones se desglosan por técnico, estilos, coordinador, cambios solicitados,
+entregas pendientes y registros pendientes de validación. Los archivos antiguos sin
+historial no cuentan como aprobados para defensa. La disponibilidad horaria se sigue
+validando al buscar y confirmar la agenda; el indicador representa aprobación académica.
+
+El frontend consume la ruta mediante el slice `dashboard`, sus fetchers, reducers y
+selectores. El administrador ve el informe general, el docente su informe por roles
+y el alumno el estado personal de sus documentos y monografía, con fetchers y
+selectores separados para cada perfil.
+Se descartan respuestas anteriores, incluso al cambiar de perfil, y se limpian los
+datos al salir.
+No se crean tablas ni columnas para este informe; se utiliza el esquema existente.
+
 ## Las reglas convencionales para commits son las siguientes:
 
 - chore: Cambios en tareas, configuración, y otros aspectos relacionados con el mantenimiento del proyecto.
