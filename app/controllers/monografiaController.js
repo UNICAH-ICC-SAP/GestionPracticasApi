@@ -28,10 +28,15 @@ module.exports = {
             ternaId: terna.ternaId, idEstadoTerna: terna.idEstadoTerna,
             estado: { 1: 'Inactiva', 2: 'En Curso', 3: 'Revision Monografia', 4: 'Agendada', 5: 'Finalizada' }[terna.idEstadoTerna],
             alumno,
-            docentes: details.map(row => ({ ...teachers.find(teacher => String(teacher.docenteId) === String(row.docenteId))?.get({ plain: true }), rol: roles[row.rol] })),
+            docentes: details.map(row => ({ ...teachers.find(teacher => String(teacher.docenteId) === String(row.docenteId))?.get({ plain: true }), rol: roles[row.rol], rolId: row.rol })),
             monografia: mono ? { ...mono.get({ plain: true }), revision, fileStatus: reviewStatus(mono),
                 fileUrl: '' } : null,
-            puedeRevisar: Boolean(mono && mono.status === 'UPLOADED' && reviewStatus(mono) === 'PENDING' && String(current?.docenteId) === String(req.user.userId)),
+            puedeRevisar: Boolean([1, 2].includes(Number(req.user.roleId)) && [2, 3].includes(Number(terna.idEstadoTerna)) &&
+                !terna.defensa && mono && mono.status === 'UPLOADED' && reviewStatus(mono) === 'PENDING' &&
+                !revision.esperandoCambios && String(current?.docenteId) === String(req.user.userId)),
+            puedeEntregarMonografia: Boolean(Number(req.user.roleId) === 3 && String(terna.alumnoId) === String(req.user.userId) &&
+                [2, 3].includes(Number(terna.idEstadoTerna)) && !terna.defensa && revision?.etapa !== 'defensa' &&
+                (!mono || mono.status !== 'UPLOADED' || reviewStatus(mono) === 'CHANGE_REQUESTED')),
             puedeAgendar: revision?.etapa === 'defensa' && Number(terna.idEstadoTerna) === 3 &&
                 details.some(row => row.rol === 'coordina' && String(row.docenteId) === String(req.user.userId)),
             defensa: terna.defensa || null,

@@ -291,6 +291,81 @@ test('monograph metadata identifies the real student file and signs only when th
     expect((await request('GET', '/ternas/getMonografiaCompleta?ternaId=9', undefined, '4')).status).toBe(403);
 });
 
+test('monograph endpoints preserve repeated corrections and reviewer order for the specified student and teachers', async () => {
+    const alumnoId = '0801199125021';
+    const teachers = [
+        { docenteId: '5722', nombre: 'Tirso Vinicio Pereira Lopez', rol: 'tecnico' },
+        { docenteId: '6408', nombre: 'Ivis Ernesto Romero', rol: 'estilo' },
+        { docenteId: '9599', nombre: 'Ariel Antonio Calix Vasquez', rol: 'coordina' }
+    ];
+    users[alumnoId] = { ...users['3'], userId: alumnoId };
+    teachers.forEach(teacher => { users[teacher.docenteId] = { ...users['2'], userId: teacher.docenteId }; });
+    const terna = { ternaId: 8, alumnoId, idEstadoTerna: 2, update: jest.fn(async values => Object.assign(terna, values)) };
+    const file = { archivoId: 3, userId: alumnoId, fileTypeId: 6, storedName: 'monografia-1.pdf',
+        userFolder: `${alumnoId}-ariel-calix-pruebas`, status: 'PENDING', fileStatus: 'PENDING',
+        get: () => ({ ...file }), update: jest.fn(async values => Object.assign(file, values)) };
+    db.terna.findByPk.mockResolvedValue(terna);
+    db.terna.findAll.mockResolvedValue([terna]);
+    db.alumno.findByPk.mockResolvedValue({ alumnoId, nombre: 'Ariel Calix (Pruebas)' });
+    db.detalleTerna.findAll.mockResolvedValue(teachers.map(teacher => ({ ...teacher, ternaId: 8 })));
+    db.detalleTerna.findOne.mockImplementation(async ({ where }) => teachers.find(teacher =>
+        teacher.docenteId === where.docenteId && (!where.rol || teacher.rol === where.rol)) || null);
+    db.docente.findAll.mockResolvedValue(teachers.map(teacher => ({ ...teacher, get: () => teacher })));
+    db.file.findByPk.mockResolvedValue(file);
+    db.file.findOne.mockResolvedValue(file);
+    const metadata = userId => request('GET', '/ternas/getMonografiaCompleta?ternaId=8', undefined, userId);
+    const confirm = () => request('PATCH', '/files/updateFileStatus', { id: 3, status: 'UPLOADED' }, alumnoId);
+    const review = (userId, fileStatus, extra = {}) => request('PATCH', '/files/updateFileStatus', {
+        id: 3, fileStatus, etapa: file.revision.etapa, version: file.storedName, ...extra
+    }, userId);
+    expect((await metadata(alumnoId)).body.puedeEntregarMonografia).toBe(true);
+    expect((await confirm()).status).toBe(200);
+    expect(terna.idEstadoTerna).toBe(3);
+    expect((await metadata('9599')).body.puedeRevisar).toBe(false);
+    expect((await metadata(alumnoId)).body).toMatchObject({ puedeRevisar: false, puedeEntregarMonografia: false });
+    let version = 1;
+    for (const teacher of teachers) {
+        expect((await metadata(teacher.docenteId)).body.puedeRevisar).toBe(true);
+        for (let intento = 1; intento <= 2; intento++) {
+            expect((await review(alumnoId, 'DELIVERED')).status).toBe(403);
+            expect((await review(teacher.docenteId, 'CHANGE_REQUESTED')).status).toBe(400);
+            expect((await review(teacher.docenteId, 'CHANGE_REQUESTED', { comentario: `Corregir ${teacher.rol}: intento ${intento}` })).status).toBe(200);
+            const studentView = await metadata(alumnoId);
+            expect(studentView.body).toMatchObject({ puedeRevisar: false, puedeEntregarMonografia: true, monografia: {
+                fileStatus: 'CHANGE_REQUESTED', revision: { etapa: teacher.rol, esperandoCambios: true,
+                    fechaInicioRevision: null, fechaInicioAlumno: expect.any(String) }
+            } });
+            expect(studentView.body.docentes.find(row => row.rolId === teacher.rol).docenteId).toBe(teacher.docenteId);
+            expect((await metadata(teacher.docenteId)).body.puedeRevisar).toBe(false);
+            expect((await review(teacher.docenteId, 'DELIVERED')).status).toBe(409);
+            const previous = file.storedName;
+            storage.generateSignedUrlByUser.mockResolvedValue({ originalName: 'monografia.pdf', storedName: `monografia-${++version}.pdf`,
+                userFolder: file.userFolder, uploadUrl: 'https://storage.googleapis.com/test/upload', mimeType: 'application/pdf', sizeBytes: 100 });
+            expect((await request('POST', '/files/update-signed-urls', { archivoId: 3, userId: alumnoId, fileTypeId: 6,
+                file: { fileName: 'monografia.pdf', contentType: 'application/pdf', size: 100 } }, alumnoId)).status).toBe(200);
+            expect((await metadata(teacher.docenteId)).body.puedeRevisar).toBe(false);
+            storage.verifyUploadedFile.mockRejectedValueOnce({ status: 400, message: 'El PDF todavía no existe en GCP.' });
+            expect((await confirm()).status).toBe(400);
+            expect(file.status).toBe('PENDING');
+            expect((await confirm()).status).toBe(200);
+            expect(file.revision.etapa).toBe(teacher.rol);
+            expect(file.fileStatus).toBe('PENDING');
+            expect((await metadata(teacher.docenteId)).body.puedeRevisar).toBe(true);
+            expect((await review(teacher.docenteId, 'DELIVERED', { version: previous })).status).toBe(409);
+        }
+        expect((await review(teacher.docenteId, 'DELIVERED')).status).toBe(200);
+        expect((await metadata(teacher.docenteId)).body.puedeRevisar).toBe(false);
+        expect((await review(teacher.docenteId, 'DELIVERED')).status).toBe(teacher.rol === 'coordina' ? 409 : 403);
+    }
+    const final = (await metadata(alumnoId)).body;
+    expect(final).toMatchObject({ puedeEntregarMonografia: false, puedeRevisar: false,
+        monografia: { fileStatus: 'DELIVERED', revision: { etapa: 'defensa', fechaInicioRevision: null, fechaInicioAlumno: null } } });
+    expect(final.monografia.revision.historial.filter(item => item.accion === 'aprobacion').map(item => item.usuario)).toEqual(['5722', '6408', '9599']);
+    expect(final.monografia.revision.historial.filter(item => item.accion === 'entrega')).toHaveLength(7);
+    expect((await metadata('9599')).body.puedeAgendar).toBe(true);
+    expect(db.file.findByPk).toHaveBeenCalledWith(3, expect.objectContaining({ lock: 'UPDATE' }));
+});
+
 test('teachers obtain GCP templates without pretending they are another student file', async () => {
     storage.generateTemplateDownloadUrl.mockResolvedValue({ archivoId: 7, downloadUrl: 'https://storage.googleapis.com/bucket/template.pdf' });
     expect((await request('POST', '/files/template-url', { fileTypeId: 7 }, '2')).status).toBe(200);
