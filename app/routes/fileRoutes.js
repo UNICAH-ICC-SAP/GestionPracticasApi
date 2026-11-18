@@ -6,6 +6,7 @@ const fileController = require('../controllers/fileController');
 const auth = require('../middlewares/auth')
 
 apiRoutes
+    .post('/template-url', auth.isAuth, fileController.getTemplateUrl)
     .post('/signed-urls', auth.isAuth, async (req, res) => await fileController.createSignedUrlUser(req, res))
     .post('/download-url', auth.isAuth, async (req, res) => await fileController.getDownloadUrl(req, res))
     .post('/update-signed-urls', auth.isAuth, async (req, res) => await fileController.updateCreateSignedUrlUser(req, res))

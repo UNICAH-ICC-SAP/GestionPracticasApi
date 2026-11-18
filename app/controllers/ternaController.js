@@ -37,7 +37,7 @@ async function findAll(req, res) {
 async function findBy(req, res) {
     Terna.findAll({ where: { ...req.query, ...req.accessScope }, include: [{ model: DetalleTerna }, { model: Alumno }] })
         .then(data => {
-            if (isEmpty(data)) res.status(201).send({ message: 'No Data' })
+            if (isEmpty(data)) res.status(201).send([])
             else {
                 res.status(201).send(data);
             }
@@ -66,6 +66,9 @@ async function updateTerna(req, res) {
         }
         if (![1, 2, 3, 4, 5].includes(Number(estadoTerna))) {
             return res.status(400).send({ message: 'El estado de la terna no es válido.' });
+        }
+        if (!isAdmin(req.user) || [3, 4].includes(Number(estadoTerna))) {
+            return res.status(409).send({ message: 'La revisión y la defensa avanzan mediante las aprobaciones y la agenda, no mediante un cambio manual de estado.' });
         }
 
         await terna.update({

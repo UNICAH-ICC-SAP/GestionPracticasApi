@@ -10,6 +10,7 @@
     "test": "jest --runInBand",
     "dev": "nodemon index.js",
     "migrate:secciones": "node app/migrations/addSeccionesObservacion.js",
+    "migrate:documentos": "node app/migrations/addDocumentWorkflow.js",
     "lint": "eslint .",
     "release": "standard-version && git push -f --follow-tags --no-verify",
     "prepare": "husky",

@@ -6,7 +6,7 @@ jest.mock('../app/config/db', () => ({
     permissions: { findOne: jest.fn() },
     userPermission: { findOne: jest.fn(), create: jest.fn() },
     rolePermission: { findOne: jest.fn(), create: jest.fn(), findAll: jest.fn() },
-    alumno: { findAll: jest.fn(), create: jest.fn() },
+    alumno: { findAll: jest.fn(), findByPk: jest.fn(), create: jest.fn() },
     docente: { findAll: jest.fn(), create: jest.fn() },
     facultad: { findByPk: jest.fn() },
     terna: { findAll: jest.fn(), findByPk: jest.fn(), create: jest.fn() },
@@ -21,7 +21,8 @@ jest.mock('../app/config/db', () => ({
 jest.mock('../app/services/gcpBucketService', () => ({
     generateSignedUrlByUser: jest.fn(),
     generateDownloadSignedUrl: jest.fn(),
-    verifyUploadedFile: jest.fn()
+    verifyUploadedFile: jest.fn(),
+    generateTemplateDownloadUrl: jest.fn()
 }));
 
 const express = require('express');
@@ -59,6 +60,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
     jest.resetAllMocks();
+    db.sequelizeInstance.transaction.mockImplementation(async callback => callback({ LOCK: { UPDATE: 'UPDATE' } }));
     const pass = await bcrypt.hash('Current-password-123', 4);
     users = {
         '1': { userId: '1', roleId: 1, pass, passwordResetRequired: false },
@@ -253,8 +255,76 @@ test('only assigned teachers may access a student document', async () => {
     expect((await request('POST', '/files/download-url', { archivoId: 1 }, '2')).status).toBe(200);
 });
 
+test('download validates the selected stored GCP object and never returns its public file URL', async () => {
+    db.file.findByPk.mockResolvedValue({ archivoId: 12, userId: '3', status: 'UPLOADED', storedName: 'Gestion_Practicas/alumno/real.pdf',
+        fileUrl: 'https://example.test/old.pdf', originalName: 'real.pdf' });
+    storage.generateDownloadSignedUrl.mockResolvedValue('https://storage.googleapis.com/bucket/real.pdf?X-Goog-Signature=fresh');
+    const result = await request('POST', '/files/download-url', { archivoId: 12 }, '3');
+    expect(result.status).toBe(200);
+    expect(storage.verifyUploadedFile).toHaveBeenCalled();
+    expect(storage.generateDownloadSignedUrl).toHaveBeenCalledWith('Gestion_Practicas/alumno/real.pdf');
+    expect(result.body).toMatchObject({ archivoId: 12, downloadUrl: expect.stringContaining('Signature=fresh') });
+    expect(result.body.fileUrl).toBeUndefined();
+});
+
+test('a missing GCP object never produces a signed URL', async () => {
+    db.file.findByPk.mockResolvedValue({ archivoId: 12, userId: '3', status: 'UPLOADED', storedName: 'missing.pdf' });
+    storage.verifyUploadedFile.mockRejectedValue({ status: 400, message: 'No existe en GCP' });
+    expect((await request('POST', '/files/download-url', { archivoId: 12 }, '3')).status).toBe(400);
+    expect(storage.generateDownloadSignedUrl).not.toHaveBeenCalled();
+});
+
+test('monograph metadata identifies the real student file and signs only when the document is opened', async () => {
+    db.terna.findByPk.mockResolvedValue({ ternaId: 9, alumnoId: '3', idEstadoTerna: 3 });
+    db.alumno.findByPk.mockResolvedValue({ alumnoId: '3', nombre: 'Ariel' });
+    const values = { archivoId: 12, userId: '3', fileTypeId: 6, storedName: 'student/monografia.pdf', status: 'UPLOADED',
+        fileStatus: 'PENDING', fileUrl: 'https://example.test/old.pdf' };
+    db.file.findOne.mockResolvedValue({ ...values, get: () => values });
+    const metadata = await request('GET', '/ternas/getMonografiaCompleta?ternaId=9', undefined, '3');
+    expect(metadata.status).toBe(200);
+    expect(metadata.body.monografia).toMatchObject({ archivoId: 12, fileUrl: '' });
+    expect(storage.generateDownloadSignedUrl).not.toHaveBeenCalled();
+    db.file.findByPk.mockResolvedValue(values);
+    storage.generateDownloadSignedUrl.mockResolvedValue('https://storage.googleapis.com/bucket/monografia.pdf?X-Goog-Signature=new');
+    expect((await request('POST', '/files/download-url', { archivoId: metadata.body.monografia.archivoId }, '3')).status).toBe(200);
+    expect(storage.generateDownloadSignedUrl).toHaveBeenCalledWith('student/monografia.pdf');
+    expect((await request('GET', '/ternas/getMonografiaCompleta?ternaId=9', undefined, '4')).status).toBe(403);
+});
+
+test('teachers obtain GCP templates without pretending they are another student file', async () => {
+    storage.generateTemplateDownloadUrl.mockResolvedValue({ archivoId: 7, downloadUrl: 'https://storage.googleapis.com/bucket/template.pdf' });
+    expect((await request('POST', '/files/template-url', { fileTypeId: 7 }, '2')).status).toBe(200);
+    expect(storage.generateTemplateDownloadUrl).toHaveBeenCalledWith(7);
+    expect((await request('POST', '/files/template-url', { fileTypeId: 7 }, '3')).status).toBe(403);
+});
+
+test('new documents reuse the persisted student folder and ignore a client folder override', async () => {
+    db.alumno.findByPk.mockResolvedValue({ nombre: 'Nombre corregido' });
+    db.file.findOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ userFolder: '3-original' });
+    storage.generateSignedUrlByUser.mockResolvedValue({ userFolder: '3-original', storedName: 'Gestion_Practicas/3-original/file.pdf', uploadUrl: 'signed-upload' });
+    db.file.create.mockResolvedValue({ archivoId: 123 });
+    const result = await request('POST', '/files/signed-urls', { userId: '3', fileTypeId: 1,
+        userFolder: '4-otro-alumno', file: { fileName: 'file.pdf', contentType: 'application/pdf', size: 10 } }, '3');
+    expect(result.status).toBe(200);
+    expect(storage.generateSignedUrlByUser).toHaveBeenCalledWith(expect.objectContaining({ userId: '3', userFolder: '3-original', userName: 'Nombre corregido' }));
+    expect(db.file.findOne).toHaveBeenLastCalledWith(expect.objectContaining({ where: { userId: '3' }, order: [['archivoId', 'ASC']] }));
+});
+
+test('replacement uploads also reuse the first folder registered for the student', async () => {
+    db.alumno.findByPk.mockResolvedValue({ nombre: 'Nombre corregido' });
+    const current = { archivoId: 12, userId: '3', fileTypeId: 1, status: 'UPLOADED', fileStatus: 'CHANGE_REQUESTED', update: jest.fn() };
+    current.update.mockImplementation(async values => ({ ...current, ...values }));
+    db.file.findOne.mockResolvedValueOnce(current).mockResolvedValueOnce({ userFolder: '3-original' });
+    storage.generateSignedUrlByUser.mockResolvedValue({ userFolder: '3-original', storedName: 'Gestion_Practicas/3-original/new-file.pdf', uploadUrl: 'signed-upload' });
+    const result = await request('POST', '/files/update-signed-urls', { archivoId: 12, userId: '3', fileTypeId: 1,
+        file: { fileName: 'new-file.pdf', contentType: 'application/pdf', size: 10 } }, '3');
+    expect(result.status).toBe(200);
+    expect(storage.generateSignedUrlByUser).toHaveBeenCalledWith(expect.objectContaining({ userFolder: '3-original' }));
+    expect(current.update).toHaveBeenCalledWith(expect.objectContaining({ userFolder: '3-original' }), expect.anything());
+});
+
 test('uploaded state requires verification and students cannot request review changes', async () => {
-    const file = { userId: '3', update: jest.fn() };
+    const file = { userId: '3', fileTypeId: 1, status: 'PENDING', update: jest.fn() };
     db.file.findByPk.mockResolvedValue(file);
     expect((await request('PATCH', '/files/updateFileStatus', { id: 1, fileStatus: 'CHANGE_REQUESTED' }, '3')).status).toBe(403);
     storage.verifyUploadedFile.mockRejectedValue({ status: 400, message: 'Missing upload' });

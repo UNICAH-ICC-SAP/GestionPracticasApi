@@ -10,6 +10,43 @@ en el directorio generado por `npm run build`.
 
 `sequelize.sync()` crea tablas faltantes, pero no agrega columnas a tablas existentes.
 
+## Documentación, monografía y defensa
+
+Antes de desplegar este flujo, ejecutar `npm run migrate:documentos` con la configuración
+de la base del entorno correspondiente. Agrega `archivo.revision` y `terna.defensa`
+como columnas JSON opcionales, sin crear tablas ni borrar documentos. Requiere también
+la migración de observaciones de secciones si aún falta esa columna. El modelo de
+disponibilidad existente se registra en el API bajo `/api/horario`.
+
+Los alumnos entregan documentos 1–6; quedan pendientes de aprobación. Los docentes
+asignados solo suben Solicitud de Práctica y Constancia de Finalización (7 y 8), que
+quedan entregadas al verificar la subida en GCP. Los demás documentos pueden aprobarse
+o devolverse para corrección. La monografía exige técnico → estilos → coordinador;
+una corrección regresa al mismo revisor que la solicitó. Se conserva un historial con
+actor, fecha y versión. Las monografías antiguas sin historial empiezan por técnico:
+un estado antiguo «Entregado» no equivale a tres aprobaciones.
+
+El coordinador busca y confirma franjas comunes desde la revisión de monografía.
+Cada docente registra disponibilidad de fechas en **Mi Calendario > Defensa**, aparte
+de su disponibilidad para clases. La agenda cruza las franjas de los tres miembros,
+clases de los períodos de la fecha y otras defensas. Revalida al confirmar y bloquea
+los docentes para evitar reservas simultáneas. La zona horaria es Honduras.
+
+La visualización solicita `POST /api/files/download-url` en cada clic. Se valida
+el acceso al alumno, el estado subido y los metadatos del objeto en GCP antes de firmar.
+Nunca se utiliza `fileUrl` público o un enlace de Drive como sustituto. Las plantillas
+7–8 usan `/api/files/template-url` con rutas permitidas; ya no se confunden con los
+archivos de alumnos cuyos identificadores sean 1 o 2. Las credenciales GCP necesitan
+lectura de metadatos y capacidad de generar URLs firmadas para el bucket configurado.
+
+Todas las entregas del mismo alumno reutilizan su primera `userFolder` registrada,
+incluidas correcciones y documentos entregados por docentes. El nombre actual del
+alumno solo determina la carpeta cuando aún no tiene archivos registrados. Por ejemplo,
+`0801199125021-ariel-calix-pruebas` se conserva aunque cambie su nombre en el catálogo.
+Los nombres de archivo incluyen un UUID para evitar sobrescrituras. La selección de
+carpeta ocurre en el servidor, bajo el bloqueo del alumno, y no acepta una ruta enviada
+por el navegador. Esta regla no mueve archivos anteriores ni cambia las URLs de lectura.
+
 ## Importar carga académica desde PDF o Excel
 
 En el menú de administrador, entrar a **Cargas Académicas > Importar PDF o Excel**.

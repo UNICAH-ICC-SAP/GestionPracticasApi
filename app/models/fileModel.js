@@ -62,6 +62,10 @@ module.exports = (sequelize) => {
         },
         fileTypeId: {
             type: DataTypes.INTEGER
+        },
+        revision: {
+            type: DataTypes.JSON,
+            allowNull: true
         }
     }
 

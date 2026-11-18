@@ -50,6 +50,7 @@ App.use('/api/correo', correoRoutes);
 App.use('/api/userPermission', userPermissionRoutes);
 App.use('/api/rolePermission', rolePermissionRoutes);
 App.use('/api/files', fileRoutes);
+App.use('/api/horario', require('./routes/horarioDisponibilidadRoutes'));
 App.use('/api/cargas/importar', require('./routes/cargaImportRoutes'));
 
 module.exports = App;

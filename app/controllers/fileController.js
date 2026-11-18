@@ -4,8 +4,9 @@
 const db = require('../config/db');
 const UploadedFile = db.file;
 
-const { generateSignedUrlByUser, generateDownloadSignedUrl, verifyUploadedFile } = require('../services/gcpBucketService');
+const { generateSignedUrlByUser, generateDownloadSignedUrl, generateTemplateDownloadUrl, verifyUploadedFile } = require('../services/gcpBucketService');
 const { canAccessStudent } = require('../services/accessService');
+const workflow = require('../services/documentWorkflowService');
 
 async function requireFileAccess(req, userId) {
     if (!userId || !await canAccessStudent(req.user, userId)) {
@@ -13,143 +14,52 @@ async function requireFileAccess(req, userId) {
     }
 }
 
-async function createSignedUrlUser(req, res) {
-    try {
-        const { userId, userName, file, fileTypeId, customFileName } = req.body;
-        await requireFileAccess(req, userId);
-
-        if (!file) {
-            return res.status(400).send({
-                message: 'El archivo es requerido'
-            });
+async function reserveUpload(req, updating) {
+    return db.sequelizeInstance.transaction(async transaction => {
+        const { userId, userName, file, customFileName } = req.body;
+        const fileTypeId = Number(req.body.fileTypeId);
+        let current;
+        if (updating) {
+            current = await UploadedFile.findOne({ where: { archivoId: req.body.archivoId, fileTypeId },
+                transaction, lock: transaction.LOCK.UPDATE });
+            if (!current) throw { status: 404, message: 'Archivo no encontrado.' };
+            if (userId && String(userId) !== String(current.userId)) throw { status: 400, message: 'No puedes cambiar el propietario del archivo.' };
         }
-
-        const signedFile = await generateSignedUrlByUser({
-            userId,
-            userName,
-            file: {
-                ...file,
-                fileName: customFileName || file.fileName
-            },
-        });
-
-        const record = await UploadedFile.create({
-            userId,
-            userName,
-            userFolder: signedFile.userFolder,
-            originalName: signedFile.originalName,
-            storedName: signedFile.storedName,
-            mimeType: signedFile.mimeType,
-            sizeBytes: signedFile.sizeBytes,
-            provider: 'GCP',
-            bucketName: signedFile.bucketName,
-            fileUrl: signedFile.fileUrl,
-            status: 'PENDING',
-            fileStatus: 'PENDING',
-            fileTypeId
-        });
-
-        return res.status(200).send({
-            message: 'URL firmada generada correctamente',
-            file: {
-                archivoId: record.archivoId,
-                originalName: signedFile.originalName,
-                storedName: signedFile.storedName,
-                userFolder: signedFile.userFolder,
-                uploadUrl: signedFile.uploadUrl,
-                fileUrl: signedFile.fileUrl,
-                fileTypeId: record.fileTypeId
-            }
-        });
-
-    } catch (error) {
-        console.error(error);
-
-        return res.status(error.status || 400).send({
-            message: error.message || 'Error al generar URL firmada'
-        });
-    }
+        const owner = current ? current.userId : userId;
+        await requireFileAccess(req, owner);
+        await workflow.uploadAccess(req.user, owner, fileTypeId, current, transaction);
+        const student = await db.alumno.findByPk(owner, { transaction, lock: transaction.LOCK.UPDATE });
+        if (!student) throw { status: 404, message: 'Alumno no encontrado.' };
+        if (!updating && await UploadedFile.findOne({ where: { userId: owner, fileTypeId }, transaction })) {
+            throw { status: 409, message: 'El documento ya existe. Utiliza la actualización del archivo.' };
+        }
+        if (!file) throw { status: 400, message: 'El archivo es requerido.' };
+        const previous = await UploadedFile.findOne({ where: { userId: owner }, attributes: ['userFolder'],
+            order: [['archivoId', 'ASC']], transaction });
+        const signed = await generateSignedUrlByUser({ userId: owner, userName: student.nombre || userName,
+            userFolder: previous ? previous.userFolder : undefined,
+            file: { ...file, fileName: customFileName || file.fileName } });
+        const values = {
+            userId: owner, userName: student.nombre || userName,
+            userFolder: signed.userFolder, originalName: signed.originalName, storedName: signed.storedName,
+            mimeType: signed.mimeType, sizeBytes: signed.sizeBytes, provider: 'GCP', bucketName: signed.bucketName,
+            fileUrl: signed.fileUrl, status: 'PENDING', fileStatus: 'PENDING', fileTypeId
+        };
+        const record = current ? await current.update(values, { transaction }) : await UploadedFile.create(values, { transaction });
+        return { message: 'URL firmada generada correctamente', file: {
+            archivoId: record.archivoId, originalName: signed.originalName, storedName: signed.storedName,
+            userFolder: signed.userFolder, uploadUrl: signed.uploadUrl, fileUrl: signed.fileUrl, fileTypeId
+        } };
+    });
 }
 
-async function updateCreateSignedUrlUser(req, res) {
-    try {
-        const { archivoId, fileTypeId, userId, userName, file, customFileName } = req.body;
-
-        if (!archivoId || !fileTypeId) {
-            return res.status(400).send({
-                message: 'archivoId y fileTypeId son requeridos'
-            });
-        }
-
-        if (!file) {
-            return res.status(400).send({
-                message: 'El archivo es requerido'
-            });
-        }
-
-        const currentFile = await UploadedFile.findOne({
-            where: {
-                archivoId,
-                fileTypeId
-            }
-        });
-
-        if (!currentFile) {
-            return res.status(404).send({
-                message: 'Archivo no encontrado'
-            });
-        }
-
-        await requireFileAccess(req, currentFile.userId);
-        if (userId && String(userId) !== String(currentFile.userId)) {
-            return res.status(400).send({ message: 'No puedes cambiar el propietario de un archivo.' });
-        }
-
-        const signedFile = await generateSignedUrlByUser({
-            userId: userId || currentFile.userId,
-            userName: userName || currentFile.userName,
-            file: {
-                ...file,
-                fileName: customFileName || file.fileName
-            }
-        });
-
-        await currentFile.update({
-            userId: userId || currentFile.userId,
-            userName: userName || currentFile.userName,
-            userFolder: signedFile.userFolder,
-            originalName: signedFile.originalName,
-            storedName: signedFile.storedName,
-            mimeType: signedFile.mimeType,
-            sizeBytes: signedFile.sizeBytes,
-            provider: 'GCP',
-            bucketName: signedFile.bucketName,
-            fileUrl: signedFile.fileUrl,
-            status: 'PENDING',
-            fileStatus: 'PENDING'
-        });
-
-        return res.status(200).send({
-            message: 'URL firmada actualizada correctamente',
-            file: {
-                archivoId: currentFile.archivoId,
-                originalName: signedFile.originalName,
-                storedName: signedFile.storedName,
-                userFolder: signedFile.userFolder,
-                uploadUrl: signedFile.uploadUrl,
-                fileUrl: signedFile.fileUrl,
-                fileTypeId: currentFile.fileTypeId
-            }
-        });
-
-    } catch (error) {
-        console.error(error);
-
-        return res.status(error.status || 400).send({
-            message: error.message || 'Error al actualizar URL firmada'
-        });
-    }
+async function signedUpload(req, res, updating) {
+    try { return res.status(200).send(await reserveUpload(req, updating)); }
+    catch (error) { return res.status(error.status || 400).send({ message: error.message || 'No se pudo preparar la carga.' }); }
 }
+
+function createSignedUrlUser(req, res) { return signedUpload(req, res, false); }
+function updateCreateSignedUrlUser(req, res) { return signedUpload(req, res, true); }
 
 async function getDownloadUrl(req, res) {
     try {
@@ -177,6 +87,7 @@ async function getDownloadUrl(req, res) {
             });
         }
 
+        await verifyUploadedFile(archivo);
         const downloadUrl = await generateDownloadSignedUrl(archivo.storedName);
 
         return res.status(200).send({
@@ -196,51 +107,16 @@ async function getDownloadUrl(req, res) {
 
 async function updateFileStatus(req, res) {
     try {
-        const { id, status, fileStatus } = req.body;
-
-        const file = await UploadedFile.findByPk(id);
-
-        if (!file) {
-            return res.status(404).send({
-                message: 'Archivo no encontrado'
-            });
-        }
-
-        await requireFileAccess(req, file.userId);
-        if ((status !== undefined && !['PENDING', 'UPLOADED', 'FAILED'].includes(status)) ||
-            (fileStatus !== undefined && !['PENDING', 'DELIVERED', 'CHANGE_REQUESTED'].includes(fileStatus)) ||
-            (status === undefined && fileStatus === undefined)) {
-            return res.status(400).send({ message: 'El estado del archivo no es válido.' });
-        }
-        if (fileStatus === 'CHANGE_REQUESTED' && Number(req.user.roleId) !== 1 && Number(req.user.roleId) !== 2) {
-            return res.status(403).send({ message: 'Solo el docente asignado puede solicitar cambios.' });
-        }
-        if (status === 'PENDING' || (file.status === 'UPLOADED' && status === 'FAILED')) {
-            return res.status(400).send({ message: 'Para iniciar otra carga debes solicitar una nueva URL.' });
-        }
-        if (fileStatus === 'DELIVERED' && file.fileStatus === 'CHANGE_REQUESTED' && Number(req.user.roleId) === 3) {
-            return res.status(400).send({ message: 'Sube una nueva versión para responder a la solicitud de cambios.' });
-        }
-        if (fileStatus !== undefined && fileStatus !== 'PENDING' && status !== 'UPLOADED' && file.status !== 'UPLOADED') {
-            return res.status(400).send({ message: 'El archivo debe estar subido antes de cambiar su revisión.' });
-        }
-        if (status === 'UPLOADED') await verifyUploadedFile(file);
-
-        await file.update({
-            status,
-            fileStatus
+        await db.sequelizeInstance.transaction(async transaction => {
+            const file = await UploadedFile.findByPk(req.body.id, { transaction, lock: transaction.LOCK.UPDATE });
+            if (!file) throw { status: 404, message: 'Archivo no encontrado.' };
+            const changes = await workflow.transition(req.user, file, req.body, transaction);
+            if (changes.status === 'UPLOADED') await verifyUploadedFile(file);
+            await file.update(changes, { transaction });
         });
-
-        return res.status(200).send({
-            message: `Archivo actualizado.`
-        });
-
+        return res.status(200).send({ message: 'Archivo actualizado.' });
     } catch (error) {
-        console.error(error);
-
-        return res.status(error.status || 500).send({
-            message: error.status ? error.message : 'Error actualizando archivo'
-        });
+        return res.status(error.status || 500).send({ message: error.status ? error.message : 'Error actualizando archivo.' });
     }
 }
 
@@ -263,6 +139,7 @@ async function findAllByUser(req, res) {
 
         const archivos = await UploadedFile.findAll({
             where,
+            order: [['archivoId', 'ASC']],
             // order: [['archivoId', 'DESC']]
         });
 
@@ -292,7 +169,8 @@ async function findAllByUser(req, res) {
                 bucketName: item.bucketName,
                 fileUrl: item.fileUrl,
                 status: item.status,
-                fileStatus: item.fileStatus,
+                fileStatus: workflow.reviewStatus(item),
+                revision: item.revision,
                 fileTypeId: item.fileTypeId
             });
         });
@@ -314,6 +192,11 @@ async function findAllByUser(req, res) {
 }
 
 module.exports = {
+    getTemplateUrl: async (req, res) => {
+        if (![1, 2].includes(Number(req.user.roleId))) return res.status(403).send({ message: 'Solo los docentes pueden descargar estas plantillas.' });
+        try { return res.status(200).send(await generateTemplateDownloadUrl(Number(req.body.fileTypeId))); }
+        catch (error) { return res.status(error.status || 500).send({ message: error.status ? error.message : 'No se pudo obtener la plantilla.' }); }
+    },
     createSignedUrlUser,
     updateFileStatus,
     findAllByUser,

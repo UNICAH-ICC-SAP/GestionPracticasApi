@@ -5,6 +5,12 @@ const ternaController = require('../controllers/ternaController');
 const auth = require('../middlewares/auth')
 const { ternaScope } = require('../services/accessService');
 const apiRoutes = express.Router();
+const monografia = require('../controllers/monografiaController');
+
+apiRoutes.get('/getMonografiaCompleta', auth.isAuth, monografia.get)
+    .get('/defensa/disponibles', auth.isAuth, monografia.slots)
+    .post('/defensa/agendar', auth.isAuth, monografia.schedule)
+    .patch('/cancelarTerna', auth.isAuth, monografia.cancel);
 
 apiRoutes.get('/getTernas', auth.isAuth, auth.scopeQuery(ternaScope), async (req, res) => await ternaController.findAll(req, res))
     .get('/getTernaBy', auth.isAuth, auth.scopeQuery(ternaScope), async (req, res) => await ternaController.findBy(req, res))

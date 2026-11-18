@@ -50,6 +50,15 @@ function buildUserFolder(userId, userName) {
     return `${dni}-${name}`;
 }
 
+function resolveUserFolder(userId, userName, existingFolder) {
+    if (existingFolder === undefined) return buildUserFolder(userId, userName);
+    if (typeof existingFolder !== 'string' || !/^[a-z0-9_-]+$/i.test(existingFolder) ||
+        !existingFolder.startsWith(`${sanitizeText(userId)}-`)) {
+        throw new Error('La carpeta existente no pertenece al alumno o no es válida.');
+    }
+    return existingFolder;
+}
+
 function validateFile(file) {
     if (!file || typeof file.fileName !== 'string' || !file.fileName.trim() ||
         !Number.isSafeInteger(Number(file.size)) || Number(file.size) <= 0) {
@@ -70,7 +79,7 @@ async function generateSignedUrlByUser(params) {
 
     validateFile(file);
 
-    const userFolder = buildUserFolder(userId, userName);
+    const userFolder = resolveUserFolder(userId, userName, params.userFolder);
     const safeFileName = sanitizeFileName(file.fileName);
 
     const storedName = `Gestion_Practicas/${userFolder}/${crypto.randomUUID()}-${safeFileName}`;
@@ -123,9 +132,24 @@ async function generateDownloadSignedUrl(storedName) {
     return downloadUrl;
 }
 
+async function generateTemplateDownloadUrl(type) {
+    const names = { 7: 'reg-ps.501_solicitud_de_practica.pdf', 8: 'reg-ps.503_constancia_de_terminacion.pdf' };
+    const name = names[type];
+    if (!name) throw { status: 400, message: 'Plantilla no válida.' };
+    const storedName = `Gestion_Practicas/supervision-documents/${name}`;
+    try {
+        await storage.bucket(bucketName).file(storedName).getMetadata();
+    } catch (error) {
+        if (error.code === 404) throw { status: 404, message: 'La plantilla no está disponible en GCP.' };
+        throw error;
+    }
+    return { archivoId: Number(type), originalName: name, downloadUrl: await generateDownloadSignedUrl(storedName) };
+}
+
 
 module.exports = {
     generateSignedUrlByUser,
     generateDownloadSignedUrl,
+    generateTemplateDownloadUrl,
     verifyUploadedFile
 };

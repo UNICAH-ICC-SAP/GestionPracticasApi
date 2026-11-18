@@ -12,6 +12,10 @@ module.exports = (sequelize) => {
         alumnoId: {
             type: DataTypes.STRING(13)
         },
+        defensa: {
+            type: DataTypes.JSON,
+            allowNull: true
+        },
         idEstadoTerna: {
             type: DataTypes.INTEGER,
             allowNull: false, // Asumiendo que este campo es obligatorio
