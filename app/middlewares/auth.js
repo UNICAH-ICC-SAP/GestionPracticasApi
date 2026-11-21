@@ -6,13 +6,13 @@ const { isAdmin, hasPermission } = require('../services/accessService');
 
 async function authenticate(req, res, next, allowPasswordReset) {
     const match = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization || '');
-    if (!match) return res.status(401).send({ message: 'Se requiere una sesión válida.' });
+    if (!match) return res.status(401).send({ code: 'SESSION_INVALID', message: 'Se requiere una sesión válida.' });
 
     try {
         const payload = await services.decodeToken(match[1]);
         const user = await db.users.findByPk(payload.sub);
         if (!user || payload.version !== services.passwordVersion(user)) {
-            return res.status(401).send({ message: 'La sesión no es válida o ha expirado.' });
+            return res.status(401).send({ code: 'SESSION_INVALID', message: 'La sesión no es válida o ha expirado.' });
         }
         if (user.passwordResetRequired && !allowPasswordReset) {
             return res.status(403).send({ message: 'Debes actualizar tu contraseña para continuar.' });
@@ -21,6 +21,7 @@ async function authenticate(req, res, next, allowPasswordReset) {
         return next();
     } catch (error) {
         return res.status(error.status || 500).send({
+            ...(error.status === 401 ? { code: 'SESSION_INVALID' } : {}),
             message: error.status === 401 ? error.message : 'No se pudo validar la sesión.'
         });
     }

@@ -210,8 +210,33 @@ test('invitation activates only once and cannot be used as an access token', asy
 test('malformed, expired and legacy tokens return 401 without leaving requests open', async () => {
     for (const token of ['invalid', jwt.encode({ sub: '3', exp: 1 }, process.env.SECRET_TOKEN),
         jwt.encode({ sub: '3', exp: Math.floor(Date.now() / 1000) + 60 }, process.env.SECRET_TOKEN)]) {
-        expect((await request('GET', '/user/whoAmI', undefined, undefined, token)).status).toBe(401);
+        const result = await request('GET', '/user/whoAmI', undefined, undefined, token);
+        expect(result.status).toBe(401);
+        expect(result.body.code).toBe('SESSION_INVALID');
     }
+});
+
+test('una sesión vencida permite iniciar sesión nuevamente con las credenciales correctas', async () => {
+    const expired = jwt.encode({
+        sub: '3', purpose: 'access', version: tokens.passwordVersion(users['3']),
+        iat: Math.floor(Date.now() / 1000) - 120, exp: Math.floor(Date.now() / 1000) - 60
+    }, process.env.SECRET_TOKEN);
+    expect((await request('GET', '/user/whoAmI', undefined, undefined, expired)).body.code).toBe('SESSION_INVALID');
+    const result = await request('POST', '/user/login', { userId: '3', pass: 'Current-password-123' }, undefined, expired);
+    expect(result.status).toBe(200);
+    expect(result.body.token).toBeTruthy();
+    expect((await request('GET', '/user/whoAmI', undefined, undefined, result.body.token)).status).toBe(200);
+});
+
+test('credenciales incorrectas no se confunden con una sesión inválida', async () => {
+    const login = await request('POST', '/user/login', { userId: '3', pass: 'incorrect' });
+    const reset = await request('PUT', '/user/resetPassword', {
+        currentPassword: 'incorrect', newPassword: 'New-password-123'
+    }, '3');
+    expect(login.status).toBe(401);
+    expect(reset.status).toBe(401);
+    expect(login.body.code).toBeUndefined();
+    expect(reset.body.code).toBeUndefined();
 });
 
 test('accounts requiring a password change cannot access protected resources', async () => {
