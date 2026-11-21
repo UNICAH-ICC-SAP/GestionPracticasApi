@@ -5,7 +5,7 @@ const { DataTypes } = require('sequelize');
 module.exports = (sequelize) => {
     const attributes = {
         facultadId: {
-            type: DataTypes.STRING(5),
+            type: DataTypes.STRING(10),
             primaryKey: true
         },
         nombreFacultad: {

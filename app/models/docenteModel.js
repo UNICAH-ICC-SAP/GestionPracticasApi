@@ -15,7 +15,7 @@ module.exports = (sequelize) => {
             type: DataTypes.STRING(50)
         },
         facultadId: {
-            type: DataTypes.STRING(5)
+            type: DataTypes.STRING(10)
         },
         telefono: {
             type: DataTypes.STRING(15)

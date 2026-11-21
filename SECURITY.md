@@ -14,7 +14,8 @@ Las consultas de alumnos, docentes y ternas se filtran en el servidor. Los docum
 
 - `POST /api/user/register`: solo administrador. Recibe `accountType` (`alumno` o `docente`) y `profile`. Para alumnos también recibe `detalleTernas`, con tres docentes distintos y los roles `coordina`, `estilo` y `tecnico`. La cuenta, el perfil y la terna se guardan en una transacción.
 - `POST /api/user/signUp`: alta administrativa de una cuenta sin perfil, conservada por compatibilidad. Recibe `userId` y `accountType`; el cliente no puede asignar un rol numérico ni una contraseña.
-- Las respuestas de alta incluyen un `invitationToken`. La web presenta al administrador un enlace de activación para compartir con el titular. El enlace vence en 24 horas y deja de funcionar al utilizarse o renovarse. No se envía una contraseña inicial compartida.
+- Las respuestas de `/api/user/register` incluyen un `invitationToken`. El alta del alumno al crear una terna conserva este contrato y su transacción. La web presenta al administrador un enlace de activación para compartir con el titular. El enlace vence en 24 horas y deja de funcionar al utilizarse o renovarse.
+- `POST /api/docente/register`: alta administrativa de docente desde la pantalla de docentes. Recibe el perfil; crea la cuenta y el docente en una transacción. Usa el número de empleado como `userId`, asigna el rol docente y guarda con bcrypt el valor de `DOCENTE_DEFAULT_PASSWORD`, configurado únicamente en el servidor. Exige cambiar la contraseña en el primer ingreso. No devuelve la contraseña ni un enlace de activación y no crea alumnos ni ternas. Sin esa variable responde `503` y no guarda registros.
 - `POST /api/user/activate`: recibe `invitationToken` y `newPassword`. La contraseña debe tener al menos 12 caracteres y un máximo de 72 bytes UTF-8, por el límite de bcrypt.
 - `PUT /api/user/resetPassword`: requiere sesión y recibe `currentPassword` y `newPassword`. Solo modifica al usuario autenticado.
 - `POST /api/user/invitation`: solo administrador. Recibe `userId`, invalida la contraseña, las sesiones y los enlaces anteriores, y devuelve otro `invitationToken`. La web ofrece la acción **Renovar acceso** en las listas de docentes y ternas.
@@ -30,6 +31,7 @@ Los tokens de sesión duran una hora y quedan invalidados al cambiar la contrase
 5. Mantener privado el bucket GCP y comprobar sus permisos IAM. La autorización de la API no protege un objeto que sea público por configuración externa. La identidad de servicio necesita consultar metadatos para confirmar cargas.
 6. Las credenciales SMTP existentes permanecen en el servidor. Se omiten en respuestas y se conservan al editar una plantilla sin proporcionar una nueva contraseña. Rotar las que pudieron estar expuestas en respuestas o logs anteriores.
 7. Las credenciales locales `gestion-academica-*.json` quedan excluidas de Git. No incorporarlas al repositorio ni al frontend.
+8. Configurar `DOCENTE_DEFAULT_PASSWORD` en el entorno de la API y reiniciar el servicio para el alta de docentes. En desarrollo se trasladó el valor existente de `VITE_EMAIL_DEFAULT_PASS` al servidor; no debe volver a incluirse en variables `VITE_*`. La configuración local no se versiona. Este ajuste no cambia el alta ni la activación de alumnos.
 
 ## Verificación
 

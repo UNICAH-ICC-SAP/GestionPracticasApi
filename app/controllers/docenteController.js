@@ -3,13 +3,28 @@
 const db = require('../config/db')
 const Docente = db.docente;
 const Facultad = db.facultad;
+const { normalizeEmail, isValidEmail } = require('../services/emailService');
+const registration = require('../services/docenteRegistrationService');
 
 module.exports = {
     findAll,
     findBy,
     insert,
+    register,
     update,
     updateStatus
+}
+
+async function register(req, res) {
+    try {
+        const result = await registration.register(req.body);
+        return res.status(201).send(result);
+    } catch (error) {
+        const duplicate = error.name === 'SequelizeUniqueConstraintError';
+        return res.status(error.status || (duplicate ? 409 : 500)).send({
+            message: error.status ? error.message : duplicate ? 'El número de empleado ya está registrado.' : 'No se pudo crear el docente. No se guardaron cambios.'
+        });
+    }
 }
 
 async function insert(req, res) {
@@ -82,7 +97,7 @@ async function findBy(req, res) {
 
 async function update(req, res) {
     const { docenteId } = req.query;
-    const updatedData = req.body;
+    const updatedData = {};
 
     if (!docenteId) {
         return res.status(400).send({
@@ -90,23 +105,25 @@ async function update(req, res) {
         });
     }
 
-    Docente.update(updatedData, {
-        where: { docenteId: docenteId }
-    }).then(num => {
-        if (num == 1) {
-            res.status(200).send({
-                message: "Docente actualizado correctamente."
-            });
-        } else {
-            res.status(404).send({
-                message: `No se pudo encontrar ni actualizar el docente con ID=${docenteId}.`
-            });
+    const limits = { nombre: 50, email: 50, telefono: 15, facultadId: 10 };
+    for (const [field, limit] of Object.entries(limits)) {
+        if (!Object.prototype.hasOwnProperty.call(req.body || {}, field)) continue;
+        const value = field === 'email' ? normalizeEmail(req.body[field]) : req.body[field];
+        if (typeof value !== 'string' || !value.trim() || value.length > limit || (field === 'email' && !isValidEmail(value))) {
+            return res.status(400).send({ message: field === 'email' ? 'Ingresa un correo electrónico válido de hasta 50 caracteres.' : `El campo ${field} no es válido.` });
         }
-    }).catch(err => {
-        res.status(500).send({
-            message: err.message || "Sucedió un error al actualizar el docente."
-        });
-    });
+        updatedData[field] = value.trim();
+    }
+    if (!Object.keys(updatedData).length) return res.status(400).send({ message: 'No se enviaron datos para actualizar el docente.' });
+
+    try {
+        const docente = await Docente.findByPk(docenteId);
+        if (!docente) return res.status(404).send({ message: 'Docente no encontrado.' });
+        await docente.update(updatedData, { fields: Object.keys(updatedData) });
+        return res.status(200).send({ message: 'Docente actualizado correctamente.' });
+    } catch {
+        return res.status(500).send({ message: 'No se pudo actualizar el docente.' });
+    }
 }
 
 async function updateStatus(req, res) {
