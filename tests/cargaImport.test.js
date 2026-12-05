@@ -7,6 +7,7 @@ jest.mock('../app/config/db', () => ({
     clases: { findAll: jest.fn() },
     carrera_clase_bloque: { findAll: jest.fn() },
     detalle_periodo: { findAll: jest.fn(), bulkCreate: jest.fn() },
+    horario_disponibilidad: { findAll: jest.fn() },
     sequelize: { transaction: jest.fn(), getQueryInterface: jest.fn() }
 }));
 
@@ -14,12 +15,53 @@ const db = require('../app/config/db');
 const parser = require('../app/services/cargaImportParser');
 const service = require('../app/services/cargaImportService');
 const ExcelJS = require('exceljs');
+const PDFDocument = require('pdfkit');
+const { execFileSync } = require('node:child_process');
+const controller = require('../app/controllers/cargaImportController');
 
 const row = {
     docenteId: '9599', nombre_docente: 'Ariel', codigo: 'INF1-IF101', nombre_clase: 'Informática I',
     seccion: '0801A', fecha_inicio: '2026-09-16', fecha_final: '2026-12-19',
     hora_inicio: '08:00', hora_final: '08:50', dias: 'LUN MIE', campus: 'SAP', observacion: 'NO'
 };
+
+const otherCareerRow = {
+    ...row, docenteId: '000', nombre_docente: 'Otro docente', codigo: 'IND1-IN102', nombre_clase: 'Procesos industriales'
+};
+
+function mockCareerCatalog() {
+    db.clases.findAll.mockResolvedValue([
+        { id_clase: 'IF101', nombre_clase: row.nombre_clase },
+        { id_clase: 'IN102', nombre_clase: otherCareerRow.nombre_clase }
+    ]);
+    db.carrera_clase_bloque.findAll.mockResolvedValue([
+        { id_ccb: 1, id_clase: 'IF101', facultadId: 'INF', id_bloque: 1 },
+        { id_ccb: 2, id_clase: 'IN102', facultadId: 'IND', id_bloque: 2 },
+        { id_ccb: 3, id_clase: 'IF101', facultadId: 'IND', id_bloque: 3 }
+    ]);
+}
+
+async function pdfFile(rows) {
+    const doc = new PDFDocument();
+    const chunks = [];
+    const result = new Promise((resolve, reject) => {
+        doc.on('data', chunk => chunks.push(chunk));
+        doc.on('end', () => resolve(Buffer.concat(chunks).toString('base64')));
+        doc.on('error', reject);
+    });
+    rows.forEach((item, index) => doc.text([
+        `#${index + 1} - ${item.docenteId} : ${item.nombre_docente}`,
+        `${item.codigo} - ${item.nombre_clase}`,
+        `Sección: ${item.seccion}`,
+        `Fechas: ${item.fecha_inicio} - ${item.fecha_final}`,
+        `Hora: ${item.hora_inicio} - ${item.hora_final}`,
+        `Días: ${item.dias}`,
+        `Campus: ${item.campus}`,
+        `Observación: ${item.observacion}`
+    ].join('\n')));
+    doc.end();
+    return result;
+}
 
 beforeEach(() => {
     jest.resetAllMocks();
@@ -28,6 +70,9 @@ beforeEach(() => {
     db.clases.findAll.mockResolvedValue([{ id_clase: 'IF101', nombre_clase: 'Informática I' }]);
     db.carrera_clase_bloque.findAll.mockResolvedValue([{ id_ccb: 1, id_clase: 'IF101', facultadId: 'INF', id_bloque: 1 }]);
     db.detalle_periodo.findAll.mockResolvedValue([]);
+    db.horario_disponibilidad.findAll.mockResolvedValue([1, 2, 3, 4, 5, 6].map(dia => ({
+        docenteId: '9599', dia, franja_inicio: '00:00:00', franja_fin: '23:59:00', tipo: 'clase', disponible: 1, fecha: null
+    })));
     db.sequelize.getQueryInterface.mockReturnValue({ describeTable: jest.fn().mockResolvedValue({ observacion: {} }) });
     db.sequelize.transaction.mockImplementation(async (options, callback) => callback({ LOCK: { UPDATE: 'UPDATE' } }));
 });
@@ -82,6 +127,231 @@ test('all careers reports subjects that have no destination in the catalog', asy
     const result = await service.prepare([row], 'III-2026', '*');
     expect(result.filas[0].errores).toContain('Asignatura sin bloque en ninguna carrera del catálogo.');
     expect(result.registros).toEqual([]);
+});
+
+const eveningRow = { ...row, seccion: '1702', dias: 'LUN MAR MIE JUE', hora_inicio: '17:00', hora_final: '17:50' };
+const manualAssignment = {
+    id_ccb: 1, docenteId: '5722', seccion: '1701', dia_inicio: 1, dia_final: 4,
+    hora_inicio: '17:00:00', hora_final: '17:50:00'
+};
+
+test('like manual assignment, another teacher may teach a parallel section of the same class', async () => {
+    db.detalle_periodo.findAll.mockResolvedValue([manualAssignment]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.filas[0].errores).toEqual([]);
+    expect(result.registros).toHaveLength(4);
+    expect(result.registros.map(record => record.dia_inicio)).toEqual([1, 2, 3, 4]);
+    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toEqual({ insertados: 4, duplicados: 0 });
+});
+
+test('parallel sections of the same class in the file do not conflict when their teachers differ', async () => {
+    db.docente.findAll.mockResolvedValue([
+        { docenteId: '9599', nombre: 'Ariel', estadoDocente: 1 },
+        { docenteId: '5722', nombre: 'Otro docente', estadoDocente: 1 }
+    ]);
+    db.horario_disponibilidad.findAll.mockResolvedValue(['9599', '5722'].flatMap(docenteId =>
+        [1, 2, 3, 4].map(dia => ({ docenteId, dia, franja_inicio: '17:00', franja_fin: '17:50', tipo: 'clase', disponible: 1, fecha: null }))));
+    const result = await service.confirm([
+        eveningRow, { ...eveningRow, docenteId: '5722', nombre_docente: 'Otro docente', seccion: '1703' }
+    ], 'III-2026', 'INF');
+    expect(result.insertados).toBe(8);
+});
+
+test('a teacher assigned to another section remains a real conflict on each overlapping day', async () => {
+    db.detalle_periodo.findAll.mockResolvedValue([{ ...manualAssignment, docenteId: '9599' }]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.registros).toEqual([]);
+    expect(result.filas[0].errores).toHaveLength(4);
+    for (const day of ['LUN', 'MAR', 'MIE', 'JUE']) {
+        expect(result.filas[0].errores).toContain(
+            `Conflicto del docente 9599 el ${day} a las 17:00: ya tiene asignada IF101, sección 1701, 17:00–17:50.`
+        );
+    }
+    await expect(service.confirm([eveningRow], 'III-2026', 'INF')).rejects.toMatchObject({ status: 409 });
+    expect(db.detalle_periodo.bulkCreate).not.toHaveBeenCalled();
+});
+
+test('two simultaneous file sections cannot reuse the same teacher', async () => {
+    const result = await service.prepare([eveningRow, { ...eveningRow, seccion: '1703' }], 'III-2026', 'INF');
+    expect(result.filas[0].errores).toEqual([]);
+    expect(result.filas[1].errores).toHaveLength(4);
+    expect(result.filas[1].errores.every(error => error.includes('Conflicto del docente 9599'))).toBe(true);
+    expect(result.registros).toHaveLength(4);
+});
+
+test('another class in the same career and block conflicts even with a different teacher', async () => {
+    db.carrera_clase_bloque.findAll.mockResolvedValue([
+        { id_ccb: 1, id_clase: 'IF101', facultadId: 'INF', id_bloque: 1 },
+        { id_ccb: 2, id_clase: 'IF102', facultadId: 'INF', id_bloque: 1 }
+    ]);
+    db.detalle_periodo.findAll.mockResolvedValue([{ ...manualAssignment, id_ccb: 2 }]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.filas[0].errores).toHaveLength(4);
+    expect(result.filas[0].errores[0]).toBe('Conflicto en el bloque 1 de INF el LUN a las 17:00: ya está asignada IF102, sección 1701, 17:00–17:50.');
+    expect(result.registros).toEqual([]);
+});
+
+test.each([
+    { teacher: '9599', end: '17:00:00', conflict: false },
+    { teacher: '9599', end: '16:59:00', conflict: false },
+    { teacher: '5722', end: '17:00:00', conflict: false }
+])('manual teacher/block boundary rule: teacher $teacher ending at $end', async ({ teacher, end, conflict }) => {
+    db.carrera_clase_bloque.findAll.mockResolvedValue([
+        { id_ccb: 1, id_clase: 'IF101', facultadId: 'INF', id_bloque: 1 },
+        { id_ccb: 2, id_clase: 'IF102', facultadId: 'INF', id_bloque: 1 }
+    ]);
+    db.detalle_periodo.findAll.mockResolvedValue([{
+        ...manualAssignment, id_ccb: 2, docenteId: teacher, hora_inicio: '16:10:00', hora_final: end
+    }]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.filas[0].errores.length > 0).toBe(conflict);
+    expect(result.registros).toHaveLength(conflict ? 0 : 4);
+});
+
+test('a busy teacher in another career and block still conflicts', async () => {
+    mockCareerCatalog();
+    db.detalle_periodo.findAll.mockResolvedValue([{ ...manualAssignment, id_ccb: 2, docenteId: '9599' }]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.filas[0].errores.every(error => error.includes('Conflicto del docente 9599'))).toBe(true);
+    expect(result.registros).toEqual([]);
+});
+
+test('overlapping hours on unassigned days do not conflict with a manual day range', async () => {
+    db.detalle_periodo.findAll.mockResolvedValue([{ ...manualAssignment, docenteId: '9599', dia_inicio: 5, dia_final: 6 }]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.filas[0].errores).toEqual([]);
+    expect(result.registros).toHaveLength(4);
+});
+
+test('missing teacher availability blocks both the preview records and confirmation', async () => {
+    db.horario_disponibilidad.findAll.mockResolvedValue([]);
+    const result = await service.prepare([eveningRow], 'III-2026', 'INF');
+    expect(result.filas[0].errores.join(' ')).toContain('no tiene disponibilidad de clase');
+    expect(result.registros).toEqual([]);
+    await expect(service.confirm([eveningRow], 'III-2026', 'INF')).rejects.toMatchObject({ status: 409 });
+    expect(db.detalle_periodo.bulkCreate).not.toHaveBeenCalled();
+});
+
+test('teacher availability must cover the entire schedule on every selected day', async () => {
+    db.horario_disponibilidad.findAll.mockResolvedValue([
+        { docenteId: '9599', dia: 1, franja_inicio: '17:00:00', franja_fin: '17:30:00', tipo: 'clase', disponible: 1, fecha: null }
+    ]);
+    const result = await service.prepare([{ ...eveningRow, dias: 'LUN' }], 'III-2026', 'INF');
+    expect(result.filas[0].errores.join(' ')).toContain('no tiene disponibilidad de clase');
+    expect(result.registros).toEqual([]);
+});
+
+test.each([1, 2])('a teacher may teach multiple classes in block %s when their times do not overlap', async block => {
+    db.clases.findAll.mockResolvedValue([{ id_clase: 'IF101' }, { id_clase: 'IF102' }]);
+    db.carrera_clase_bloque.findAll.mockResolvedValue([
+        { id_ccb: 1, id_clase: 'IF101', facultadId: 'INF', id_bloque: 1 },
+        { id_ccb: 2, id_clase: 'IF102', facultadId: 'INF', id_bloque: block }
+    ]);
+    const result = await service.confirm([eveningRow, {
+        ...eveningRow, codigo: 'INF1-IF102', seccion: '1751', hora_inicio: '17:50', hora_final: '18:40'
+    }], 'III-2026', 'INF');
+    expect(result.insertados).toBe(8);
+});
+
+test.each([1, 2])('a teacher cannot teach overlapping classes even when the second class belongs to block %s', async block => {
+    db.clases.findAll.mockResolvedValue([{ id_clase: 'IF101' }, { id_clase: 'IF102' }]);
+    db.carrera_clase_bloque.findAll.mockResolvedValue([
+        { id_ccb: 1, id_clase: 'IF101', facultadId: 'INF', id_bloque: 1 },
+        { id_ccb: 2, id_clase: 'IF102', facultadId: 'INF', id_bloque: block }
+    ]);
+    const result = await service.prepare([eveningRow, {
+        ...eveningRow, codigo: 'INF1-IF102', seccion: '1731', hora_inicio: '17:30', hora_final: '18:20'
+    }], 'III-2026', 'INF');
+    expect(result.filas[1].errores.every(error => error.includes('Conflicto del docente 9599'))).toBe(true);
+    expect(result.filas[1].errores).toHaveLength(4);
+    await expect(service.confirm([eveningRow, {
+        ...eveningRow, codigo: 'INF1-IF102', seccion: '1731', hora_inicio: '17:30', hora_final: '18:20'
+    }], 'III-2026', 'INF')).rejects.toMatchObject({ status: 409 });
+    expect(db.detalle_periodo.bulkCreate).not.toHaveBeenCalled();
+});
+
+test.each([
+    { tipo: 'clase', disponible: 0, fecha: null },
+    { tipo: 'defensa', disponible: 1, fecha: null },
+    { tipo: 'clase', disponible: 1, fecha: '2026-09-21' }
+])('inactive, defense or dated slots do not authorize weekly classes: %j', async fields => {
+    db.horario_disponibilidad.findAll.mockResolvedValue([{
+        docenteId: '9599', dia: 1, franja_inicio: '17:00', franja_fin: '17:50', ...fields
+    }]);
+    const result = await service.prepare([{ ...eveningRow, dias: 'LUN' }], 'III-2026', 'INF');
+    expect(result.filas[0].errores.join(' ')).toContain('no tiene disponibilidad de clase');
+    expect(result.registros).toEqual([]);
+});
+
+test('the preview only validates and displays classes belonging to the selected career', async () => {
+    mockCareerCatalog();
+    const result = await service.prepare([otherCareerRow, row], 'III-2026', 'INF');
+    expect(db.carrera_clase_bloque.findAll).toHaveBeenCalledWith(expect.objectContaining({ where: { facultadId: 'INF' } }));
+    expect(result.omitidas).toBe(1);
+    expect(result.filas).toHaveLength(1);
+    expect(result.filas[0]).toMatchObject({ fila: 2, codigo: row.codigo, errores: [], destinos: ['INF · Bloque 1'] });
+    expect(result.registros).toHaveLength(2);
+    expect(result.registros.every(record => record.id_ccb === 1)).toBe(true);
+});
+
+test('confirmation filters foreign rows again even if the client forges their destinations', async () => {
+    mockCareerCatalog();
+    const result = await service.confirm([row, { ...otherCareerRow, destinos: ['INF · Bloque 1'], errores: [] }], 'III-2026', 'INF');
+    expect(result).toEqual({ insertados: 2, duplicados: 0 });
+    const [inserted] = db.detalle_periodo.bulkCreate.mock.calls[0];
+    expect(inserted.every(record => record.id_ccb === 1 && record.docenteId === row.docenteId)).toBe(true);
+});
+
+test('shared classes only generate schedules in the selected career blocks', async () => {
+    mockCareerCatalog();
+    const result = await service.prepare([row], 'III-2026', 'IND');
+    expect(result.omitidas).toBe(0);
+    expect(result.filas[0]).toMatchObject({ errores: [], destinos: ['IND · Bloque 3'] });
+    expect(result.registros).toHaveLength(2);
+    expect(result.registros.every(record => record.id_ccb === 3)).toBe(true);
+});
+
+test('an unrelated file returns an empty preview and cannot confirm an import', async () => {
+    mockCareerCatalog();
+    const result = await service.prepare([otherCareerRow], 'III-2026', 'INF');
+    expect(result).toMatchObject({ filas: [], registros: [], duplicados: 0, omitidas: 1 });
+    await expect(service.confirm([otherCareerRow], 'III-2026', 'INF')).rejects.toMatchObject({
+        status: 400, message: expect.stringContaining('No se encontraron clases')
+    });
+    expect(db.detalle_periodo.bulkCreate).not.toHaveBeenCalled();
+});
+
+test.each(['pdf', 'xlsx'])('the %s file only contributes classes from the selected career to the preview', async extension => {
+    mockCareerCatalog();
+    const rows = [otherCareerRow, row];
+    const archivo = extension === 'pdf' ? await pdfFile(rows) : await parser.writeExcel(rows);
+    // PDF.js importa su worker dinámicamente; Node lo ejecuta fuera de la VM CommonJS de Jest.
+    const parsed = extension === 'pdf' ? JSON.parse(execFileSync(process.execPath, ['-e', `
+        (async () => {
+            const { readFile } = require(process.argv[1]);
+            const archivo = require('node:fs').readFileSync(0, 'utf8');
+            process.stdout.write(JSON.stringify(await readFile('carga.pdf', archivo)));
+        })().catch(error => { process.stderr.write(error.message); process.exitCode = 1; });
+    `, require.resolve('../app/services/cargaImportParser')], { input: archivo, encoding: 'utf8' }))
+        : await parser.readFile('carga.xlsx', archivo);
+    const result = await service.prepare(parsed, 'III-2026', 'INF');
+    expect(result.filas).toEqual([expect.objectContaining({ codigo: row.codigo, errores: [], destinos: ['INF · Bloque 1'] })]);
+    expect(result.registros).toHaveLength(2);
+    expect(result.omitidas).toBe(1);
+});
+
+test('the preview endpoint returns only filtered classes and the omitted count', async () => {
+    mockCareerCatalog();
+    const archivo = await parser.writeExcel([otherCareerRow, row]);
+    const req = { body: { nombre: 'carga.xlsx', archivo, id_periodo: 'III-2026', facultadId: 'INF' } };
+    const res = { status: jest.fn().mockReturnThis(), send: jest.fn() };
+    await controller.preview(req, res);
+    expect(res.send).toHaveBeenCalledWith(expect.objectContaining({
+        filas: [expect.objectContaining({ codigo: row.codigo, errores: [], destinos: ['INF · Bloque 1'] })],
+        registros: 2, omitidas: 1
+    }));
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.detalle_periodo.bulkCreate).not.toHaveBeenCalled();
 });
 
 test('parses SAP assignments across page headers and preserves nonconsecutive days', () => {
@@ -150,9 +420,9 @@ test('generates only the listed weekdays and keeps source dates and campus', asy
     expect(result.registros[0].observacion).toContain('[SAP 2026-09-16 2026-12-19] Campus: SAP');
 });
 
-test('does not import unknown teachers, classes or dates outside the selected period', async () => {
-    const result = await service.prepare([{ ...row, docenteId: '000', codigo: 'UNKNOWN', fecha_final: '2027-01-01' }], 'III-2026', 'INF');
-    expect(result.filas[0].errores).toHaveLength(3);
+test('does not import unknown teachers or dates outside the selected period for matching classes', async () => {
+    const result = await service.prepare([{ ...row, docenteId: '000', fecha_final: '2027-01-01' }], 'III-2026', 'INF');
+    expect(result.filas[0].errores).toHaveLength(2);
     expect(result.registros).toEqual([]);
 });
 

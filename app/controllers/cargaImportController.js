@@ -8,7 +8,9 @@ async function preview(req, res) {
         const { nombre, archivo, id_periodo, facultadId } = req.body;
         const rows = await parser.readFile(nombre, archivo);
         const result = await service.prepare(rows, id_periodo, facultadId);
-        return res.status(200).send({ filas: result.filas, registros: result.registros.length, duplicados: result.duplicados });
+        return res.status(200).send({
+            filas: result.filas, registros: result.registros.length, duplicados: result.duplicados, omitidas: result.omitidas
+        });
     } catch (error) {
         return res.status(error.status || 400).send({ message: error.message || 'No se pudo leer el archivo.' });
     }

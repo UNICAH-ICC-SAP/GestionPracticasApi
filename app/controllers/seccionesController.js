@@ -7,6 +7,7 @@ const CarreraClaseBloque = db.carrera_clase_bloque;
 const Clase = db.clases;
 const HorarioDisponibilidad = db.horario_disponibilidad;
 const { Op } = require('sequelize');
+const { minutes, validDays, validSchedule, overlapWhere, availabilityWhere, availabilityError } = require('../services/classScheduleService');
 
 module.exports = {
     get,
@@ -67,6 +68,10 @@ async function insert(req, res) {
             dia_inicio, dia_final, horario_especial, observacion
         } = req.body;
 
+        if (!Number.isFinite(minutes(hora_inicio)) || !validDays(dia_inicio, dia_final)) {
+            return res.status(400).json({ message: 'Selecciona días de lunes a sábado y una hora de inicio válida.' });
+        }
+
         // 1. Obtener el periodo actual
         const periodo = await Periodo.findOne({
             attributes: ['id_periodo', 'fecha_inicio', 'fecha_final'],
@@ -121,6 +126,11 @@ async function insert(req, res) {
             horaFinalGenerada = `${horasFinal.toString().padStart(2, '0')}:${minutosFinal.toString().padStart(2, '0')}`;
         }
 
+        const schedule = { dia_inicio, dia_final, hora_inicio, hora_final: horaFinalGenerada };
+        if (!validSchedule(schedule)) {
+            return res.status(400).json({ message: 'La hora final debe ser posterior a la hora de inicio y estar dentro del mismo día.' });
+        }
+
         // 5. Validaciones de horarios por bloque de clase
         for (const bloque of bloques) {
             const conflicto = await DetallePeriodo.findOne({
@@ -158,107 +168,24 @@ async function insert(req, res) {
             }
         }
 
-        // 6. Validación docente mejorada
+        // Validar al docente contra todas sus asignaciones del período, sin limitar por bloque.
         const conflictoDocente = await DetallePeriodo.findOne({
             where: {
-                id_periodo: periodo.id_periodo,
-                docenteId,
-                [Op.and]: [
-                    // Verifica superposición de días
-                    {
-                        [Op.or]: [
-                            {
-                                [Op.and]: [
-                                    { dia_inicio: { [Op.lte]: dia_inicio } },
-                                    { dia_final: { [Op.gte]: dia_inicio } }
-                                ]
-                            },
-                            {
-                                [Op.and]: [
-                                    { dia_inicio: { [Op.lte]: dia_final } },
-                                    { dia_final: { [Op.gte]: dia_final } }
-                                ]
-                            },
-                            {
-                                [Op.and]: [
-                                    { dia_inicio: { [Op.gte]: dia_inicio } },
-                                    { dia_final: { [Op.lte]: dia_final } }
-                                ]
-                            }
-                        ]
-                    },
-                    // Verifica superposición de horas
-                    {
-                        [Op.or]: [
-                            {
-                                [Op.and]: [
-                                    { hora_inicio: { [Op.lte]: hora_inicio } },
-                                    { hora_final: { [Op.gte]: hora_inicio } }
-                                ]
-                            },
-                            {
-                                [Op.and]: [
-                                    { hora_inicio: { [Op.lte]: horaFinalGenerada } },
-                                    { hora_final: { [Op.gte]: horaFinalGenerada } }
-                                ]
-                            },
-                            {
-                                [Op.and]: [
-                                    { hora_inicio: { [Op.gte]: hora_inicio } },
-                                    { hora_final: { [Op.lte]: horaFinalGenerada } }
-                                ]
-                            }
-                        ]
-                    }
-                ]
+                ...overlapWhere(periodo.id_periodo, schedule),
+                docenteId
             }
         });
-
         if (conflictoDocente) {
             return res.status(400).json({
-                message: "El docente ya tiene asignada una clase que se superpone en días y horarios con esta asignación"
+                message: 'El docente ya tiene asignada una clase que se superpone en días y horarios con esta asignación.'
             });
         }
 
-        // 6.1 Validar disponibilidad del docente
-        const [horaInicioHoras, horaInicioMinutos] = hora_inicio.split(':').map(Number);
-        const [horaFinalHoras, horaFinalMinutos] = horaFinalGenerada.split(':').map(Number);
-        const minutosInicio = horaInicioHoras * 60 + horaInicioMinutos;
-        const minutosFin = horaFinalHoras * 60 + horaFinalMinutos;
-
-        let advertenciaDisponibilidad = null;
-
-        for (let dia = dia_inicio; dia <= dia_final; dia++) {
-            const disponibilidad = await HorarioDisponibilidad.findAll({
-                where: {
-                    docenteId,
-                    dia,
-                    tipo: 'clase'
-                }
-            });
-
-            if (!disponibilidad || disponibilidad.length === 0) {
-                advertenciaDisponibilidad = "Uno de los días que marcó, a esta hora el docente no está disponible. Comuníquese con el docente para verificar el error.";
-                break;
-            }
-
-            let cubierto = false;
-            for (const disp of disponibilidad) {
-                const [dispInicioH, dispInicioM] = disp.franja_inicio.split(':').map(Number);
-                const [dispFinH, dispFinM] = disp.franja_fin.split(':').map(Number);
-                const dispMinutosInicio = dispInicioH * 60 + dispInicioM;
-                const dispMinutosFin = dispFinH * 60 + dispFinM;
-
-                if (dispMinutosInicio <= minutosInicio && dispMinutosFin >= minutosFin) {
-                    cubierto = true;
-                    break;
-                }
-            }
-
-            if (!cubierto) {
-                advertenciaDisponibilidad = "Uno de los días que marcó, a esta hora el docente no está disponible. Comuníquese con el docente para verificar el error.";
-                break;
-            }
+        const days = Array.from({ length: Number(dia_final) - Number(dia_inicio) + 1 }, (_, index) => Number(dia_inicio) + index);
+        const disponibilidad = await HorarioDisponibilidad.findAll({ where: availabilityWhere(docenteId, days) });
+        const errorDisponibilidad = availabilityError(disponibilidad, docenteId, days, hora_inicio, horaFinalGenerada);
+        if (errorDisponibilidad) {
+            return res.status(400).json({ message: errorDisponibilidad });
         }
 
         // 7. Generación de la sección automáticamente
@@ -300,7 +227,6 @@ async function insert(req, res) {
         return res.status(201).json({
             message: "Registros creados exitosamente",
             registros: registrosInsertados,
-            ...(advertenciaDisponibilidad ? { warning: advertenciaDisponibilidad } : {})
         });
     } catch (error) {
         console.error(error);
@@ -314,6 +240,10 @@ async function update(req, res) {
             id_clase, hora_inicio, hora_final, docenteId,
             dia_inicio, dia_final, horario_especial, seccion, observacion
         } = req.body;
+
+        if (!Number.isFinite(minutes(hora_inicio)) || !validDays(dia_inicio, dia_final)) {
+            return res.status(400).json({ message: 'Selecciona días de lunes a sábado y una hora de inicio válida.' });
+        }
 
         // Validaciones de parámetros requeridos
         if (!seccion) {
@@ -378,6 +308,11 @@ async function update(req, res) {
             horaFinalGenerada = `${horasFinal.toString().padStart(2, '0')}:${minutosFinal.toString().padStart(2, '0')}`;
         }
 
+        const schedule = { dia_inicio, dia_final, hora_inicio, hora_final: horaFinalGenerada };
+        if (!validSchedule(schedule)) {
+            return res.status(400).json({ message: 'La hora final debe ser posterior a la hora de inicio y estar dentro del mismo día.' });
+        }
+
         // 5. Validaciones de horarios por bloque de clase
         for (const detalle of detallesExistentes) {
             const bloque = await CarreraClaseBloque.findOne({
@@ -420,117 +355,25 @@ async function update(req, res) {
             }
         }
 
-        // 6. Validación docente - Modificada para verificar cambios de docente y hora
-        const docenteActual = detallesExistentes[0].docenteId;
-        const horaInicioActual = detallesExistentes[0].hora_inicio.padStart(5, '0');
-        const horaInicioNueva = hora_inicio.padStart(5, '0');
-
-        // Validamos si hay cambio de docente o cambio de hora
-        const requiereValidacion = docenteId !== docenteActual || horaInicioNueva !== horaInicioActual;
-
-        if (requiereValidacion) {
-            const conflictoDocente = await DetallePeriodo.findOne({
-                where: {
-                    id_periodo: periodo.id_periodo,
-                    docenteId,
-                    id_detalle: { [Op.notIn]: detallesExistentes.map(d => d.id_detalle) },
-                    [Op.and]: [
-                        // Verifica superposición de días
-                        {
-                            [Op.or]: [
-                                {
-                                    [Op.and]: [
-                                        { dia_inicio: { [Op.lte]: dia_inicio } },
-                                        { dia_final: { [Op.gte]: dia_inicio } }
-                                    ]
-                                },
-                                {
-                                    [Op.and]: [
-                                        { dia_inicio: { [Op.lte]: dia_final } },
-                                        { dia_final: { [Op.gte]: dia_final } }
-                                    ]
-                                },
-                                {
-                                    [Op.and]: [
-                                        { dia_inicio: { [Op.gte]: dia_inicio } },
-                                        { dia_final: { [Op.lte]: dia_final } }
-                                    ]
-                                }
-                            ]
-                        },
-                        // Verifica superposición de horas
-                        {
-                            [Op.or]: [
-                                {
-                                    [Op.and]: [
-                                        { hora_inicio: { [Op.lte]: hora_inicio } },
-                                        { hora_final: { [Op.gte]: hora_inicio } }
-                                    ]
-                                },
-                                {
-                                    [Op.and]: [
-                                        { hora_inicio: { [Op.lte]: horaFinalGenerada } },
-                                        { hora_final: { [Op.gte]: horaFinalGenerada } }
-                                    ]
-                                },
-                                {
-                                    [Op.and]: [
-                                        { hora_inicio: { [Op.gte]: hora_inicio } },
-                                        { hora_final: { [Op.lte]: horaFinalGenerada } }
-                                    ]
-                                }
-                            ]
-                        }
-                    ]
-                }
-            });
-
-            if (conflictoDocente) {
-                return res.status(400).json({
-                    message: "El docente ya tiene asignada una clase que se superpone en días y horarios con esta asignación"
-                });
+        // Validar al docente contra todas sus asignaciones del período, sin limitar por bloque.
+        const conflictoDocente = await DetallePeriodo.findOne({
+            where: {
+                ...overlapWhere(periodo.id_periodo, schedule),
+                docenteId,
+                id_detalle: { [Op.notIn]: detallesExistentes.map(detalle => detalle.id_detalle) }
             }
+        });
+        if (conflictoDocente) {
+            return res.status(400).json({
+                message: 'El docente ya tiene asignada una clase que se superpone en días y horarios con esta asignación.'
+            });
         }
 
-        // 6.1 Validar disponibilidad del docente
-        const [horaInicioHorasUpd, horaInicioMinutosUpd] = hora_inicio.split(':').map(Number);
-        const [horaFinalHorasUpd, horaFinalMinutosUpd] = horaFinalGenerada.split(':').map(Number);
-        const minutosInicioUpd = horaInicioHorasUpd * 60 + horaInicioMinutosUpd;
-        const minutosFinUpd = horaFinalHorasUpd * 60 + horaFinalMinutosUpd;
-
-        let advertenciaDisponibilidadUpd = null;
-
-        for (let dia = dia_inicio; dia <= dia_final; dia++) {
-            const disponibilidad = await HorarioDisponibilidad.findAll({
-                where: {
-                    docenteId,
-                    dia,
-                    tipo: 'clase'
-                }
-            });
-
-            if (!disponibilidad || disponibilidad.length === 0) {
-                advertenciaDisponibilidadUpd = "Uno de los días que marcó, a esta hora el docente no está disponible. Comuníquese con el docente para verificar el error.";
-                break;
-            }
-
-            let cubierto = false;
-            for (const disp of disponibilidad) {
-                const [dispInicioH, dispInicioM] = disp.franja_inicio.split(':').map(Number);
-                const [dispFinH, dispFinM] = disp.franja_fin.split(':').map(Number);
-                const dispMinutosInicio = dispInicioH * 60 + dispInicioM;
-                const dispMinutosFin = dispFinH * 60 + dispFinM;
-
-                if (dispMinutosInicio <= minutosInicioUpd && dispMinutosFin >= minutosFinUpd) {
-                    cubierto = true;
-                    break;
-                }
-            }
-
-            if (!cubierto) {
-                advertenciaDisponibilidadUpd = "Uno de los días que marcó, a esta hora el docente no está disponible. Comuníquese con el docente para verificar el error.";
-                break;
-            }
+        const days = Array.from({ length: Number(dia_final) - Number(dia_inicio) + 1 }, (_, index) => Number(dia_inicio) + index);
+        const disponibilidad = await HorarioDisponibilidad.findAll({ where: availabilityWhere(docenteId, days) });
+        const errorDisponibilidad = availabilityError(disponibilidad, docenteId, days, hora_inicio, horaFinalGenerada);
+        if (errorDisponibilidad) {
+            return res.status(400).json({ message: errorDisponibilidad });
         }
 
         // 7. Manejo de sección
@@ -590,7 +433,6 @@ async function update(req, res) {
         return res.status(200).json({
             message: "Registros actualizados exitosamente",
             registros: registrosActualizados,
-            ...(advertenciaDisponibilidadUpd ? { warning: advertenciaDisponibilidadUpd } : {})
         });
 
     } catch (error) {

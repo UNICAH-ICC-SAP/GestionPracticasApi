@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const { DAYS, COLUMNS, normalize } = require('./cargaImportParser');
+const { overlaps, availabilityError } = require('./classScheduleService');
 
 function validDate(value) {
     return /^\d{4}-\d{2}-\d{2}$/.test(value) &&
@@ -38,14 +39,26 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
     }
     const attributes = ['id_ccb', 'docenteId', 'seccion', 'dia_inicio', 'dia_final', 'hora_inicio', 'hora_final'];
     if (hasObservation) attributes.push('observacion');
-    const [teachers, blocks, courses, existing] = await Promise.all([
+    const [teachers, blocks, courses, existing, availability] = await Promise.all([
         db.docente.findAll({ attributes: ['docenteId', 'nombre', 'estadoDocente'], transaction }),
         db.carrera_clase_bloque.findAll({ ...(facultadId === '*' ? {} : { where: { facultadId } }), transaction }),
         db.clases.findAll({ attributes: ['id_clase', 'nombre_clase'], transaction }),
-        db.detalle_periodo.findAll({ attributes, where: { id_periodo }, transaction })
+        db.detalle_periodo.findAll({ attributes, where: { id_periodo }, transaction }),
+        db.horario_disponibilidad.findAll({
+            attributes: ['docenteId', 'dia', 'franja_inicio', 'franja_fin', 'tipo', 'disponible', 'fecha'],
+            where: { tipo: 'clase', disponible: 1, fecha: null,
+                docenteId: { [db.Sequelize.Op.in]: [...new Set(rows.map(row => String(row?.docenteId ?? '').trim()))] } },
+            transaction
+        })
     ]);
     const teacherMap = new Map(teachers.map(teacher => [String(teacher.docenteId), teacher]));
     const courseMap = new Map(courses.map(course => [normalize(course.id_clase), course]));
+    const availabilityMap = new Map();
+    availability.forEach(slot => {
+        const key = String(slot.docenteId);
+        if (!availabilityMap.has(key)) availabilityMap.set(key, []);
+        availabilityMap.get(key).push(slot);
+    });
     const allBlocks = await db.carrera_clase_bloque.findAll({ transaction });
     const blockMap = new Map(allBlocks.map(block => [String(block.id_ccb), block]));
     const periodRange = { fecha_inicio: dateString(period.fecha_inicio), fecha_final: dateString(period.fecha_final) };
@@ -53,19 +66,25 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
     const pending = [];
     const output = [];
     let duplicates = 0;
+    let omitted = 0;
 
     for (const [index, source] of rows.entries()) {
         if (!source || typeof source !== 'object' || Array.isArray(source)) {
             throw { status: 400, message: 'El contenido de las filas no es válido.' };
         }
         const row = Object.fromEntries(COLUMNS.map(key => [key, String(source[key] ?? '').trim()]));
+        const code = normalize(row.codigo).split('-').pop();
+        const matching = blocks.filter(block => normalize(block.id_clase) === code &&
+            (facultadId === '*' || String(block.facultadId) === facultadId));
+        if (facultadId !== '*' && !matching.length) {
+            omitted++;
+            continue;
+        }
         const errors = [];
         const warnings = [];
         if (!hasObservation) warnings.push('Falta actualizar la base de datos para confirmar la importación. Puedes revisar y descargar el Excel; las cargas existentes se comparan usando las fechas del período.');
-        const code = normalize(row.codigo).split('-').pop();
         const teacher = teacherMap.get(row.docenteId);
         const course = courseMap.get(code);
-        const matching = blocks.filter(block => normalize(block.id_clase) === code);
         const days = normalize(row.dias).split(/[\s,;]+/).filter(Boolean);
         if (Object.values(row).some(value => value.length > 1000)) errors.push('Una celda supera los 1000 caracteres.');
         if (!teacher || Number(teacher.estadoDocente) !== 1) errors.push('Docente inexistente o inactivo.');
@@ -83,19 +102,20 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
         if (![row.hora_inicio, row.hora_final].every(time => /^([01]\d|2[0-3]):[0-5]\d$/.test(time)) ||
             row.hora_inicio >= row.hora_final) errors.push('El horario no es válido. Usa HH:mm y hora final posterior.');
         if (!days.length || days.some(day => !DAYS.includes(day))) errors.push('Días válidos: LUN MAR MIE JUE VIE SAB DOM.');
+        if (days.includes('DOM')) errors.push('Los calendarios actuales no admiten domingo.');
         if (![row.fecha_inicio, row.fecha_final].every(validDate) || row.fecha_inicio > row.fecha_final ||
             row.fecha_inicio < periodRange.fecha_inicio || row.fecha_final > periodRange.fecha_final) {
             errors.push('Las fechas deben ser válidas y estar dentro del período seleccionado.');
         }
         if (!errors.length) {
+            const unavailable = availabilityError(availabilityMap.get(row.docenteId) || [], row.docenteId,
+                [...new Set(days.map(day => DAYS.indexOf(day) + 1))], row.hora_inicio, row.hora_final);
+            if (unavailable) errors.push(unavailable);
+        }
+        if (!errors.length) {
             const generated = [];
             for (const block of matching) {
                 for (const day of new Set(days)) {
-                    // La aplicación usa 1=lunes ... 6=sábado. Domingo no se representa en sus calendarios.
-                    if (day === 'DOM') {
-                        errors.push('Los calendarios actuales no admiten domingo.');
-                        continue;
-                    }
                     const record = {
                         id_periodo, id_ccb: block.id_ccb, docenteId: row.docenteId, seccion: row.seccion,
                         hora_inicio: row.hora_inicio, hora_final: row.hora_final,
@@ -113,18 +133,28 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
                     const conflict = [...records, ...pending, ...generated].find(candidate => {
                         const range = dateRange(candidate, periodRange);
                         if (row.fecha_final < range[0] || row.fecha_inicio > range[1] ||
-                            record.dia_inicio < candidate.dia_inicio || record.dia_inicio > candidate.dia_final ||
-                            record.hora_inicio >= candidate.hora_final.slice(0, 5) || record.hora_final <= candidate.hora_inicio.slice(0, 5)) return false;
+                            record.dia_inicio < candidate.dia_inicio || record.dia_inicio > candidate.dia_final) return false;
                         const otherBlock = blockMap.get(String(candidate.id_ccb));
                         // La misma sección puede estar asociada a varios bloques del pensum.
                         const sameClassSection = otherBlock && normalize(otherBlock.id_clase) === code &&
-                            candidate.seccion === record.seccion && candidate.docenteId === record.docenteId &&
+                            candidate.seccion === record.seccion && String(candidate.docenteId) === record.docenteId &&
                             candidate.hora_inicio.slice(0, 5) === record.hora_inicio && candidate.hora_final.slice(0, 5) === record.hora_final;
                         if (sameClassSection) return false;
-                        return String(candidate.docenteId) === record.docenteId ||
-                            (otherBlock && otherBlock.facultadId === block.facultadId && otherBlock.id_bloque === block.id_bloque);
+                        const simultaneous = overlaps(record.hora_inicio, record.hora_final, candidate.hora_inicio, candidate.hora_final);
+                        const teacherConflict = String(candidate.docenteId) === record.docenteId && simultaneous;
+                        // El bloqueo por carrera y bloque excluye otras secciones de la misma asignatura.
+                        const blockConflict = otherBlock && normalize(otherBlock.id_clase) !== code &&
+                            String(otherBlock.facultadId) === String(block.facultadId) && String(otherBlock.id_bloque) === String(block.id_bloque) &&
+                            simultaneous;
+                        return teacherConflict || blockConflict;
                     });
-                    if (conflict) errors.push(`Conflicto de docente o bloque el ${day} a las ${row.hora_inicio}.`);
+                    if (conflict) {
+                        const otherBlock = blockMap.get(String(conflict.id_ccb));
+                        const detail = `${otherBlock?.id_clase || 'asignatura sin identificar'}, sección ${conflict.seccion}, ${conflict.hora_inicio.slice(0, 5)}–${conflict.hora_final.slice(0, 5)}`;
+                        errors.push(String(conflict.docenteId) === record.docenteId
+                            ? `Conflicto del docente ${row.docenteId} el ${day} a las ${row.hora_inicio}: ya tiene asignada ${detail}.`
+                            : `Conflicto en el bloque ${block.id_bloque} de ${block.facultadId} el ${day} a las ${row.hora_inicio}: ya está asignada ${detail}.`);
+                    }
                     generated.push(record);
                 }
             }
@@ -133,12 +163,15 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
         output.push({ ...row, fila: index + 1, errores: [...new Set(errors)], advertencias: warnings,
             destinos: [...new Set(matching.map(block => `${block.facultadId} · Bloque ${block.id_bloque}`))] });
     }
-    return { filas: output, registros: pending, duplicados: duplicates };
+    return { filas: output, registros: pending, duplicados: duplicates, omitidas: omitted };
 }
 
 async function confirm(rows, id_periodo, facultadId) {
     return db.sequelize.transaction({ isolationLevel: db.Sequelize.Transaction.ISOLATION_LEVELS.SERIALIZABLE }, async transaction => {
         const result = await prepare(rows, id_periodo, facultadId, transaction);
+        if (!result.filas.length) {
+            throw { status: 400, message: 'No se encontraron clases de la carrera seleccionada para importar.' };
+        }
         if (result.filas.some(row => row.errores.length)) {
             throw { status: 409, message: 'La carga contiene errores. Actualiza la vista previa antes de importar.', filas: result.filas };
         }
