@@ -7,6 +7,7 @@ const UploadedFile = db.file;
 const { generateSignedUrlByUser, generateDownloadSignedUrl, generateTemplateDownloadUrl, verifyUploadedFile } = require('../services/gcpBucketService');
 const { canAccessStudent } = require('../services/accessService');
 const workflow = require('../services/documentWorkflowService');
+const { ACADEMIC_DOCUMENT_TYPES, isRestrictedDocument, requireDocumentTypeAccess, validateTernaContext } = require('../services/ternaDocumentService');
 
 async function requireFileAccess(req, userId) {
     if (!userId || !await canAccessStudent(req.user, userId)) {
@@ -80,6 +81,11 @@ async function getDownloadUrl(req, res) {
         }
 
         await requireFileAccess(req, archivo.userId);
+        requireDocumentTypeAccess(req.user, archivo.fileTypeId);
+        if (req.body.userId !== undefined && String(req.body.userId) !== String(archivo.userId)) {
+            return res.status(403).send({ message: 'El archivo no corresponde al alumno solicitado.' });
+        }
+        await validateTernaContext(archivo.userId, req.body.ternaId);
 
         if (archivo.status !== 'UPLOADED') {
             return res.status(400).send({
@@ -110,6 +116,12 @@ async function updateFileStatus(req, res) {
         await db.sequelizeInstance.transaction(async transaction => {
             const file = await UploadedFile.findByPk(req.body.id, { transaction, lock: transaction.LOCK.UPDATE });
             if (!file) throw { status: 404, message: 'Archivo no encontrado.' };
+            await requireFileAccess(req, file.userId);
+            requireDocumentTypeAccess(req.user, file.fileTypeId);
+            if (req.body.userId !== undefined && String(req.body.userId) !== String(file.userId)) {
+                throw { status: 403, message: 'El archivo no corresponde al alumno solicitado.' };
+            }
+            await validateTernaContext(file.userId, req.body.ternaId);
             const changes = await workflow.transition(req.user, file, req.body, transaction);
             if (changes.status === 'UPLOADED') await verifyUploadedFile(file);
             await file.update(changes, { transaction });
@@ -124,6 +136,7 @@ async function findAllByUser(req, res) {
     try {
         const { userId, status } = req.body;
         await requireFileAccess(req, userId);
+        await validateTernaContext(userId, req.body.ternaId);
 
         if (!userId) {
             return res.status(400).send({
@@ -132,16 +145,21 @@ async function findAllByUser(req, res) {
         }
 
         const where = { userId };
+        if (Number(req.user.roleId) === 2) {
+            where.fileTypeId = { [db.Sequelize.Op.notIn]: ACADEMIC_DOCUMENT_TYPES };
+        }
 
         if (status) {
             where.status = status;
         }
 
-        const archivos = await UploadedFile.findAll({
+        const records = await UploadedFile.findAll({
             where,
             order: [['archivoId', 'ASC']],
             // order: [['archivoId', 'DESC']]
         });
+
+        const archivos = records.filter(archivo => !isRestrictedDocument(req.user, archivo.fileTypeId));
 
         const groupedUsers = {};
 

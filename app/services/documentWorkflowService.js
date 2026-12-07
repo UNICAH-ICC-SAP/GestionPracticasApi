@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const { canAccessStudent } = require('./accessService');
+const { requireDocumentTypeAccess } = require('./ternaDocumentService');
 const STAGES = ['tecnico', 'estilo', 'coordina', 'defensa'];
 
 async function studentTerna(userId, transaction) {
@@ -60,6 +61,7 @@ function reviewStatus(file) {
 
 async function transition(user, file, body, transaction) {
     if (!await canAccessStudent(user, file.userId)) throw { status: 403, message: 'No tienes acceso al documento.' };
+    requireDocumentTypeAccess(user, file.fileTypeId);
     if (body.status === 'UPLOADED') {
         await uploadAccess(user, file.userId, Number(file.fileTypeId), file, transaction);
         if (file.status !== 'PENDING') throw { status: 409, message: 'La carga ya fue confirmada.' };

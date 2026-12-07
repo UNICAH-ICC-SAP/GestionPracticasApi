@@ -6,6 +6,10 @@ const auth = require('../middlewares/auth')
 const { ternaScope } = require('../services/accessService');
 const apiRoutes = express.Router();
 const monografia = require('../controllers/monografiaController');
+const observations = require('../controllers/ternaObservationController');
+
+apiRoutes.get('/:ternaId/observaciones', auth.isAuth, auth.requireAdmin, observations.list)
+    .post('/:ternaId/observaciones', auth.isAuth, auth.requireAdmin, observations.create);
 
 apiRoutes.get('/getMonografiaCompleta', auth.isAuth, monografia.get)
     .get('/defensa/disponibles', auth.isAuth, monografia.slots)

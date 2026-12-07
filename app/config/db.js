@@ -50,6 +50,7 @@ db.userPermission = require("../models/userPermissionsModel")(sequelizeInstance,
 db.rolePermission = require("../models/rolePermissionsModel")(sequelizeInstance, Sequelize);
 db.file = require('../models/fileModel')(sequelizeInstance, Sequelize);
 db.horario_disponibilidad = require('../models/horarioDisponibilidadModel')(sequelizeInstance, Sequelize);
+db.comentario = require('../models/comentarioModel')(sequelizeInstance, Sequelize);
 // Relaciones
 db.accionCorreo.belongsTo(db.plantilla_correo, { foreignKey: { name: 'plantillaCorreoId' } });
 db.plantilla_correo.hasMany(db.accionCorreo, { foreignKey: 'plantillaCorreoId', sourceKey: 'Id_correo' });
