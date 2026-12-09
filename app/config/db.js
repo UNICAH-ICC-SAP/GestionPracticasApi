@@ -148,4 +148,6 @@ db.file.belongsTo(db.users, {
     targetKey: 'userId'
 });
 
+require('../models/cargaDocumentalModels')(db);
+
 module.exports = db;
