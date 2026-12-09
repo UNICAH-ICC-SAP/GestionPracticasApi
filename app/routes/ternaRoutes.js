@@ -7,6 +7,10 @@ const { ternaScope } = require('../services/accessService');
 const apiRoutes = express.Router();
 const monografia = require('../controllers/monografiaController');
 const observations = require('../controllers/ternaObservationController');
+const payments = require('../controllers/ternaPaymentController');
+
+apiRoutes.post('/pago/consultar', auth.isAuth, auth.requireAdmin, payments.calculate)
+    .post('/pago/excel', auth.isAuth, auth.requireAdmin, payments.excel);
 
 apiRoutes.get('/:ternaId/observaciones', auth.isAuth, auth.requireAdmin, observations.list)
     .post('/:ternaId/observaciones', auth.isAuth, auth.requireAdmin, observations.create);
