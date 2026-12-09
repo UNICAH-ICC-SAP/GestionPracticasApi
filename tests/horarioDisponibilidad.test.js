@@ -47,3 +47,33 @@ test('valid availability is replaced atomically under the teacher lock', async (
     expect(db.docente.findByPk).toHaveBeenCalledWith('9599', expect.objectContaining({ lock: 'UPDATE' }));
     expect(db.horario_disponibilidad.bulkCreate).toHaveBeenCalledWith(expect.any(Array), expect.objectContaining({ transaction: expect.any(Object) }));
 });
+
+test('docente consulta sus intervalos y modifica sus horarios explícitamente', async () => {
+    req.query = { docenteId: '9599', tipo: 'defensa' };
+    db.horario_disponibilidad.findAll.mockResolvedValue([{ fecha: '2099-01-05', franja_inicio: '08:00', franja_fin: '08:50' }]);
+    await controller.get(req, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.horario_disponibilidad.findAll).toHaveBeenCalledWith({ where: req.query });
+    req.body.disponibilidades = [{ fecha: '2099-01-05', dia: 1, franja_inicio: '10:00', franja_fin: '12:00', disponible: true }];
+    await controller.upsert(req, res);
+    expect(db.horario_disponibilidad.bulkCreate.mock.calls[0][0]).toMatchObject([{ franja_inicio: '10:00', franja_fin: '12:00' }]);
+});
+
+test('retirar disponibilidad propia conserva reservas y deniega retiros ajenos', async () => {
+    req.query = { docenteId: '9599', tipo: 'defensa' };
+    await controller.deleteAll(req, res);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(db.horario_disponibilidad.destroy).toHaveBeenCalledWith(expect.objectContaining({ where: req.query }));
+    req.query.docenteId = 'otro';
+    await controller.deleteAll(req, res);
+    expect(res.status).toHaveBeenLastCalledWith(403);
+    expect(db.horario_disponibilidad.destroy).toHaveBeenCalledTimes(1);
+});
+
+test('no puede retirarse una franja que dejaría fuera parte de una defensa', async () => {
+    db.terna.findAll.mockResolvedValue([{ defensa: { docentes: ['9599'], fecha: '2099-01-05', inicio: '08:00', fin: '08:50' } }]);
+    req.body.disponibilidades = [{ fecha: '2099-01-05', dia: 1, franja_inicio: '08:00', franja_fin: '08:49', disponible: true }];
+    await controller.upsert(req, res);
+    expect(res.status).toHaveBeenCalledWith(409);
+    expect(db.horario_disponibilidad.destroy).not.toHaveBeenCalled();
+});

@@ -3,6 +3,15 @@
 const db = require('../config/db');
 const { minutes, available } = require('../services/defensaService');
 const HorarioDisponibilidad = db.horario_disponibilidad;
+const availabilityService = require('../services/availabilityService');
+
+async function effective(req, res) {
+    try {
+        return res.status(200).send(await availabilityService.get(req.user, req.query.docenteId, req.query.fecha));
+    } catch (error) {
+        return res.status(error.status || 500).send({ message: error.status ? error.message : 'No se pudo calcular la disponibilidad.' });
+    }
+}
 
 function identity(req, source) {
     const docenteId = source.docenteId;
@@ -48,7 +57,7 @@ async function replace(req, res, deleting) {
             const teacher = await db.docente.findByPk(where.docenteId, { transaction, lock: transaction.LOCK.UPDATE });
             if (!teacher) throw { status: 404, message: 'Docente no encontrado.' };
             if (where.tipo === 'defensa') {
-                const scheduled = await db.terna.findAll({ where: { idEstadoTerna: 4 }, transaction });
+                const scheduled = await db.terna.findAll({ transaction });
                 for (const item of scheduled) {
                     const defense = item.defensa;
                     if (defense && defense.docentes.map(String).includes(String(where.docenteId)) &&
@@ -68,4 +77,4 @@ async function replace(req, res, deleting) {
     }
 }
 
-module.exports = { get, upsert: (req, res) => replace(req, res, false), deleteAll: (req, res) => replace(req, res, true) };
+module.exports = { get, effective, upsert: (req, res) => replace(req, res, false), deleteAll: (req, res) => replace(req, res, true) };

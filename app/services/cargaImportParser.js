@@ -4,7 +4,8 @@ const ExcelJS = require('exceljs');
 
 const DAYS = ['LUN', 'MAR', 'MIE', 'JUE', 'VIE', 'SAB', 'DOM'];
 const COLUMNS = ['docenteId', 'nombre_docente', 'codigo', 'nombre_clase', 'seccion',
-    'fecha_inicio', 'fecha_final', 'hora_inicio', 'hora_final', 'dias', 'campus', 'observacion'];
+    'fecha_inicio', 'fecha_final', 'hora_inicio', 'hora_final', 'dias', 'campus', 'observacion',
+    'creditos', 'tipo_asignacion', 'horario_especial'];
 
 function normalize(value) {
     return String(value ?? '').normalize('NFD').replace(/[\u0300-\u036f]/g, '')
@@ -35,12 +36,18 @@ function parseSapText(text) {
         const days = /D[ií]as:\s*(.*)/i.exec(line);
         const campus = /Campus:\s*(.*)/i.exec(line);
         const observation = /Observaci[oó]n:\s*(.*)/i.exec(line);
+        const credits = /Cr[eé]ditos:\s*(\d+)/i.exec(line);
+        const assignmentType = /Tipo(?:\s+de)?\s+asignaci[oó]n:\s*(NO APLICA|ASIGNADO)(?=\s|D[ií]as:|$)/i.exec(line);
+        const special = /Horario especial:\s*(SI|SÍ|NO)\b/i.exec(line);
         if (section) row.seccion = section[1];
         if (dates) [row.fecha_inicio, row.fecha_final] = dates.slice(1);
         if (hours) [row.hora_inicio, row.hora_final] = hours.slice(1).map(time => time.padStart(5, '0'));
         if (days) row.dias = DAYS.filter(day => normalize(days[1]).split(/\s+/).includes(day)).join(' ');
         if (campus) row.campus = campus[1];
         if (observation) row.observacion = observation[1];
+        if (credits) row.creditos = credits[1];
+        if (assignmentType) row.tipo_asignacion = normalize(assignmentType[1]);
+        if (special) row.horario_especial = normalize(special[1]);
     }
     return rows;
 }
@@ -89,7 +96,9 @@ async function readFile(fileName, base64) {
             NOMBRE_DOCENTE: 'nombre_docente', CODIGO: 'codigo', ID_CLASE: 'codigo',
             NOMBRE_CLASE: 'nombre_clase', ASIGNATURA: 'nombre_clase', SECCION: 'seccion',
             FECHA_INICIO: 'fecha_inicio', FECHA_FINAL: 'fecha_final', HORA_INICIO: 'hora_inicio',
-            HORA_FINAL: 'hora_final', DIAS: 'dias', CAMPUS: 'campus', OBSERVACION: 'observacion'
+            HORA_FINAL: 'hora_final', DIAS: 'dias', CAMPUS: 'campus', OBSERVACION: 'observacion',
+            CREDITOS: 'creditos', TIPO_ASIGNACION: 'tipo_asignacion', TIPO_DE_ASIGNACION: 'tipo_asignacion',
+            HORARIO_ESPECIAL: 'horario_especial'
         };
         for (const sheet of workbook.worksheets) {
             if (sheet.rowCount > 10000 || sheet.columnCount > 100) throw new Error('La hoja de Excel es demasiado grande.');
@@ -126,7 +135,9 @@ async function writeExcel(rows) {
     const workbook = new ExcelJS.Workbook();
     const sheet = workbook.addWorksheet('Carga académica');
     sheet.columns = COLUMNS.map(key => ({ header: key, key, width: key.includes('nombre') ? 45 : 20 }));
-    rows.forEach(row => sheet.addRow(Object.fromEntries(COLUMNS.map(key => [key, String(row[key] ?? '')]))));
+    rows.forEach(row => sheet.addRow(Object.fromEntries(COLUMNS.map(key => [key,
+        key === 'horario_especial' && typeof row.horario_especial_efectivo === 'boolean'
+            ? row.horario_especial_efectivo ? 'SI' : 'NO' : String(row[key] ?? '')]))));
     sheet.getRow(1).font = { bold: true };
     sheet.views = [{ state: 'frozen', ySplit: 1 }];
     return Buffer.from(await workbook.xlsx.writeBuffer()).toString('base64');

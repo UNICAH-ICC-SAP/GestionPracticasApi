@@ -2,25 +2,32 @@
 
 const db = require('../config/db');
 const { DAYS, COLUMNS, normalize } = require('./cargaImportParser');
-const { overlaps, availabilityError } = require('./classScheduleService');
+const { overlaps, effectiveSchedule, assignmentConflict, sameOffering, exceptionalOverlap, commonClassDate,
+    encodeObservation, scheduleError, dateOnly, academicCoincidences, academicWarnings } = require('./classScheduleService');
+const { lockResources, assignmentSnapshot, transactionOptions } = require('./academicAssignmentService');
+const { effectiveClass } = require('./availabilityRules');
 
 function validDate(value) {
     return /^\d{4}-\d{2}-\d{2}$/.test(value) &&
         !Number.isNaN(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 }
 
-function dateRange(record, period) {
-    const match = /\[SAP (\d{4}-\d{2}-\d{2}) (\d{4}-\d{2}-\d{2})\]/.exec(record.observacion || '');
-    return match ? match.slice(1) : [String(period.fecha_inicio).slice(0, 10), String(period.fecha_final).slice(0, 10)];
-}
-
-function dateString(value) {
-    return value instanceof Date ? value.toISOString().slice(0, 10) : String(value).slice(0, 10);
-}
-
-function sameSchedule(a, b) {
-    return ['id_ccb', 'docenteId', 'seccion', 'dia_inicio', 'dia_final'].every(key => String(a[key]) === String(b[key])) &&
+function exactRetry(a, b) {
+    return ['id_periodo', 'id_ccb', 'docenteId', 'seccion', 'fecha_inicio', 'fecha_final', 'campus'].every(key => String(a[key]) === String(b[key])) &&
+        a.dias_semana.join(',') === b.dias_semana.join(',') &&
         a.hora_inicio.slice(0, 5) === b.hora_inicio.slice(0, 5) && a.hora_final.slice(0, 5) === b.hora_final.slice(0, 5);
+}
+
+function importedSpecial(row, course, period, days) {
+    const ordinaryDays = course.creditos === 3 ? [1, 2, 3, 4] : course.creditos === 4 ? [1, 2, 3, 4, 5] : null;
+    const duration = (Date.parse(`2000-01-01T${row.hora_final}:00Z`) - Date.parse(`2000-01-01T${row.hora_inicio}:00Z`)) / 60000;
+    // Credits/type alone never prove a special assignment. The actual distribution,
+    // validity or an explicit source classification must provide independent evidence.
+    return ['SI', '1', 'TRUE'].includes(normalize(row.horario_especial)) || days.includes(6) ||
+        duration > ([2, 3].includes(Number(course.TipoClase)) ? 110 : 50) ||
+        [2, 3].includes(Number(course.TipoClase)) ||
+        (ordinaryDays ? days.join(',') !== ordinaryDays.join(',') : false) ||
+        row.fecha_inicio !== dateOnly(period.fecha_inicio) || row.fecha_final !== dateOnly(period.fecha_final);
 }
 
 async function prepare(rows, id_periodo, facultadId, transaction) {
@@ -28,41 +35,22 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
         typeof id_periodo !== 'string' || typeof facultadId !== 'string' || !facultadId) {
         throw { status: 400, message: 'Selecciona período, carrera y entre 1 y 3000 clases.' };
     }
-    const period = await db.periodos.findByPk(id_periodo, {
-        transaction, ...(transaction ? { lock: transaction.LOCK.UPDATE } : {})
-    });
+    const period = await db.periodos.findByPk(id_periodo, { transaction });
     if (!period) throw { status: 400, message: 'El período seleccionado no existe.' };
     const columns = await db.sequelize.getQueryInterface().describeTable('detalle_periodo', { transaction });
     const hasObservation = Boolean(columns.observacion);
     if (transaction && !hasObservation) {
         throw { status: 503, message: 'La base de datos necesita actualizarse antes de importar. Ejecuta npm run migrate:secciones en el entorno de la API.' };
     }
-    const attributes = ['id_ccb', 'docenteId', 'seccion', 'dia_inicio', 'dia_final', 'hora_inicio', 'hora_final'];
-    if (hasObservation) attributes.push('observacion');
-    const [teachers, blocks, courses, existing, availability] = await Promise.all([
-        db.docente.findAll({ attributes: ['docenteId', 'nombre', 'estadoDocente'], transaction }),
-        db.carrera_clase_bloque.findAll({ ...(facultadId === '*' ? {} : { where: { facultadId } }), transaction }),
-        db.clases.findAll({ attributes: ['id_clase', 'nombre_clase'], transaction }),
-        db.detalle_periodo.findAll({ attributes, where: { id_periodo }, transaction }),
-        db.horario_disponibilidad.findAll({
-            attributes: ['docenteId', 'dia', 'franja_inicio', 'franja_fin', 'tipo', 'disponible', 'fecha'],
-            where: { tipo: 'clase', disponible: 1, fecha: null,
-                docenteId: { [db.Sequelize.Op.in]: [...new Set(rows.map(row => String(row?.docenteId ?? '').trim()))] } },
-            transaction
-        })
-    ]);
+    const destinations = await db.carrera_clase_bloque.findAll({ ...(facultadId === '*' ? {} : { where: { facultadId } }), transaction });
+    const blocks = destinations.filter(block => facultadId === '*' || String(block.facultadId) === facultadId);
+    const teachers = transaction ? await lockResources(blocks, rows.map(row => String(row?.docenteId ?? '').trim()), transaction) :
+        await db.docente.findAll({ attributes: ['docenteId', 'nombre', 'estadoDocente'], transaction });
+    const snapshot = await assignmentSnapshot(transaction, hasObservation);
+    const scheduled = await db.terna.findAll({ attributes: ['ternaId', 'defensa'], transaction });
     const teacherMap = new Map(teachers.map(teacher => [String(teacher.docenteId), teacher]));
-    const courseMap = new Map(courses.map(course => [normalize(course.id_clase), course]));
-    const availabilityMap = new Map();
-    availability.forEach(slot => {
-        const key = String(slot.docenteId);
-        if (!availabilityMap.has(key)) availabilityMap.set(key, []);
-        availabilityMap.get(key).push(slot);
-    });
-    const allBlocks = await db.carrera_clase_bloque.findAll({ transaction });
-    const blockMap = new Map(allBlocks.map(block => [String(block.id_ccb), block]));
-    const periodRange = { fecha_inicio: dateString(period.fecha_inicio), fecha_final: dateString(period.fecha_final) };
-    const records = existing.map(record => record.get ? record.get({ plain: true }) : record);
+    const courseMap = snapshot.courses;
+    const records = snapshot.assignments;
     const pending = [];
     const output = [];
     let duplicates = 0;
@@ -82,6 +70,8 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
         }
         const errors = [];
         const warnings = [];
+        const coincidences = [];
+        let classification = 'Válida';
         if (!hasObservation) warnings.push('Falta actualizar la base de datos para confirmar la importación. Puedes revisar y descargar el Excel; las cargas existentes se comparan usando las fechas del período.');
         const teacher = teacherMap.get(row.docenteId);
         const course = courseMap.get(code);
@@ -103,71 +93,77 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
             row.hora_inicio >= row.hora_final) errors.push('El horario no es válido. Usa HH:mm y hora final posterior.');
         if (!days.length || days.some(day => !DAYS.includes(day))) errors.push('Días válidos: LUN MAR MIE JUE VIE SAB DOM.');
         if (days.includes('DOM')) errors.push('Los calendarios actuales no admiten domingo.');
-        if (![row.fecha_inicio, row.fecha_final].every(validDate) || row.fecha_inicio > row.fecha_final ||
-            row.fecha_inicio < periodRange.fecha_inicio || row.fecha_final > periodRange.fecha_final) {
-            errors.push('Las fechas deben ser válidas y estar dentro del período seleccionado.');
+        if (![row.fecha_inicio, row.fecha_final].every(validDate) || row.fecha_inicio > row.fecha_final) {
+            errors.push('Las fechas deben ser válidas y la fecha final no puede ser anterior a la inicial.');
         }
-        if (!errors.length) {
-            const unavailable = availabilityError(availabilityMap.get(row.docenteId) || [], row.docenteId,
-                [...new Set(days.map(day => DAYS.indexOf(day) + 1))], row.hora_inicio, row.hora_final);
-            if (unavailable) errors.push(unavailable);
+        if (row.creditos && (!/^\d+$/.test(row.creditos) || (course?.creditos != null && Number(row.creditos) !== Number(course.creditos)))) {
+            errors.push('Los créditos SAP no coinciden con el catálogo o no son válidos. Revisa la identidad académica.');
         }
+        const effectiveDays = [...new Set(days.map(day => DAYS.indexOf(day) + 1))].sort((a, b) => a - b);
+        const validDistribution = course && !scheduleError(effectiveSchedule({ ...row, dias_semana: effectiveDays,
+            dia_inicio: Math.min(...effectiveDays), dia_final: Math.max(...effectiveDays) }, period));
+        const special = validDistribution ? importedSpecial(row, course, period, effectiveDays) : undefined;
         if (!errors.length) {
             const generated = [];
+            const metadata = { fecha_inicio: row.fecha_inicio, fecha_final: row.fecha_final, dias_semana: effectiveDays,
+                horario_especial: special,
+                tipo_asignacion: normalize(row.tipo_asignacion), campus: row.campus,
+                creditos: row.creditos ? Number(row.creditos) : course.creditos };
             for (const block of matching) {
                 for (const day of new Set(days)) {
-                    const record = {
+                    const stored = {
                         id_periodo, id_ccb: block.id_ccb, docenteId: row.docenteId, seccion: row.seccion,
                         hora_inicio: row.hora_inicio, hora_final: row.hora_final,
                         dia_inicio: DAYS.indexOf(day) + 1, dia_final: DAYS.indexOf(day) + 1,
-                        observacion: `[SAP ${row.fecha_inicio} ${row.fecha_final}] Campus: ${row.campus || 'Sin indicar'}. ${row.observacion}`
+                        observacion: encodeObservation(metadata,
+                            `[SAP ${row.fecha_inicio} ${row.fecha_final}] Campus: ${row.campus || 'Sin indicar'}. ${row.observacion}`)
                     };
-                    const sameDates = candidate => {
-                        const range = dateRange(candidate, periodRange);
-                        return range[0] === row.fecha_inicio && range[1] === row.fecha_final;
-                    };
-                    if ([...records, ...pending, ...generated].some(candidate => sameSchedule(candidate, record) && sameDates(candidate))) {
+                    const record = { ...effectiveSchedule(stored, period), origen_fila: index + 1, id_clase: block.id_clase,
+                        facultadId: block.facultadId, id_bloque: block.id_bloque };
+                    scheduled.forEach(terna => {
+                        const defense = terna.defensa;
+                        if (defense && Array.isArray(defense.docentes) && defense.docentes.map(String).includes(row.docenteId) &&
+                            effectiveClass(record, period, defense.fecha) && overlaps(record.hora_inicio, record.hora_final, defense.inicio, defense.fin)) {
+                            const warning = `Conflicto con defensa de terna ${terna.ternaId} el ${defense.fecha} ${defense.inicio}–${defense.fin}. Se conservan carga y defensa; requiere resolución administrativa.`;
+                            if (!warnings.includes(warning)) warnings.push(warning);
+                        }
+                    });
+                    const others = [...records, ...pending, ...generated];
+                    coincidences.push(...academicCoincidences(record, others));
+                    if (others.some(candidate => exactRetry(candidate, record))) {
                         duplicates++;
+                        if (!errors.length) classification = 'Duplicidad';
                         continue;
                     }
-                    const conflict = [...records, ...pending, ...generated].find(candidate => {
-                        const range = dateRange(candidate, periodRange);
-                        if (row.fecha_final < range[0] || row.fecha_inicio > range[1] ||
-                            record.dia_inicio < candidate.dia_inicio || record.dia_inicio > candidate.dia_final) return false;
-                        const otherBlock = blockMap.get(String(candidate.id_ccb));
-                        // La misma sección puede estar asociada a varios bloques del pensum.
-                        const sameClassSection = otherBlock && normalize(otherBlock.id_clase) === code &&
-                            candidate.seccion === record.seccion && String(candidate.docenteId) === record.docenteId &&
-                            candidate.hora_inicio.slice(0, 5) === record.hora_inicio && candidate.hora_final.slice(0, 5) === record.hora_final;
-                        if (sameClassSection) return false;
-                        const simultaneous = overlaps(record.hora_inicio, record.hora_final, candidate.hora_inicio, candidate.hora_final);
-                        const teacherConflict = String(candidate.docenteId) === record.docenteId && simultaneous;
-                        // El bloqueo por carrera y bloque excluye otras secciones de la misma asignatura.
-                        const blockConflict = otherBlock && normalize(otherBlock.id_clase) !== code &&
-                            String(otherBlock.facultadId) === String(block.facultadId) && String(otherBlock.id_bloque) === String(block.id_bloque) &&
-                            simultaneous;
-                        return teacherConflict || blockConflict;
-                    });
+                    const unresolved = others.find(candidate => candidate.docenteId === record.docenteId && scheduleError(candidate));
+                    const conflict = unresolved ? { kind: 'IDENTIDAD_NO_RESUELTA', message: 'Una asignación existente tiene vigencia u horario no verificable.' } :
+                        assignmentConflict(record, others);
                     if (conflict) {
-                        const otherBlock = blockMap.get(String(conflict.id_ccb));
-                        const detail = `${otherBlock?.id_clase || 'asignatura sin identificar'}, sección ${conflict.seccion}, ${conflict.hora_inicio.slice(0, 5)}–${conflict.hora_final.slice(0, 5)}`;
-                        errors.push(String(conflict.docenteId) === record.docenteId
-                            ? `Conflicto del docente ${row.docenteId} el ${day} a las ${row.hora_inicio}: ya tiene asignada ${detail}.`
-                            : `Conflicto en el bloque ${block.id_bloque} de ${block.facultadId} el ${day} a las ${row.hora_inicio}: ya está asignada ${detail}.`);
+                        if (!errors.length) classification = { CONFLICTO_DOCENTE: 'Conflicto docente',
+                            DUPLICIDAD: 'Duplicidad', IDENTIDAD_NO_RESUELTA: 'Identidad académica no resuelta' }[conflict.kind];
+                        errors.push(`${conflict.message} (${day} ${row.hora_inicio})`);
+                    } else if (!errors.length && others.some(candidate => candidate.facultadId !== record.facultadId && sameOffering(record, candidate))) {
+                        classification = 'Válida como impartición general';
+                    } else if (!errors.length && others.some(candidate => candidate.docenteId === record.docenteId && commonClassDate(record, candidate) &&
+                        overlaps(record.hora_inicio, record.hora_final, candidate.hora_inicio, candidate.hora_final) && exceptionalOverlap(record, candidate))) {
+                        classification = 'Válida mediante excepción RA-25';
                     }
                     generated.push(record);
                 }
             }
             if (!errors.length) pending.push(...generated);
         }
-        output.push({ ...row, fila: index + 1, errores: [...new Set(errors)], advertencias: warnings,
+        warnings.push(...academicWarnings(coincidences));
+        if (errors.length && classification === 'Válida') classification = !course || !matching.length ? 'Identidad académica no resuelta' : 'Datos estructuralmente inválidos';
+        output.push({ ...row, ...(special === undefined ? {} : { horario_especial_efectivo: special }),
+            fila: index + 1, clasificacion: classification, errores: [...new Set(errors)], advertencias: warnings,
             destinos: [...new Set(matching.map(block => `${block.facultadId} · Bloque ${block.id_bloque}`))] });
     }
     return { filas: output, registros: pending, duplicados: duplicates, omitidas: omitted };
 }
 
 async function confirm(rows, id_periodo, facultadId) {
-    return db.sequelize.transaction({ isolationLevel: db.Sequelize.Transaction.ISOLATION_LEVELS.SERIALIZABLE }, async transaction => {
+    return db.sequelize.transaction(transactionOptions(), async transaction => {
         const result = await prepare(rows, id_periodo, facultadId, transaction);
         if (!result.filas.length) {
             throw { status: 400, message: 'No se encontraron clases de la carrera seleccionada para importar.' };
@@ -180,7 +176,9 @@ async function confirm(rows, id_periodo, facultadId) {
                 'id_periodo', 'id_ccb', 'docenteId', 'seccion', 'hora_inicio', 'hora_final', 'dia_inicio', 'dia_final', 'observacion'
             ] });
         }
-        return { insertados: result.registros.length, duplicados: result.duplicados };
+        const advertencias = [...new Set(result.filas.flatMap(row => row.advertencias.filter(message =>
+            message.startsWith('Conflicto con defensa') || message.startsWith('Coincidencia académica'))))];
+        return { insertados: result.registros.length, duplicados: result.duplicados, ...(advertencias.length ? { advertencias } : {}) };
     });
 }
 

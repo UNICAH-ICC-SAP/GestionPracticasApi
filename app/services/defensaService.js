@@ -2,6 +2,7 @@
 
 const db = require('../config/db');
 const { canAccessStudent } = require('./accessService');
+const { effectiveClass } = require('./availabilityRules');
 
 function minutes(time) {
     const match = /^(\d{2}):(\d{2})(?::[0-5]\d)?$/.exec(time || '');
@@ -58,17 +59,14 @@ async function context(user, ternaId, fecha, transaction) {
     if (mono?.revision?.etapa !== 'defensa' || mono.fileStatus !== 'DELIVERED' || mono.status !== 'UPLOADED') {
         throw { status: 409, message: 'La monografía debe ser aprobada por técnico, estilos y coordinador antes de planificar la defensa.' };
     }
-    const periods = await db.periodos.findAll({ where: { fecha_inicio: { [db.Sequelize.Op.lte]: fecha }, fecha_final: { [db.Sequelize.Op.gte]: fecha } }, transaction });
+    const periods = await db.periodos.findAll({ transaction });
     const [disponibilidad, clases, scheduled] = await Promise.all([
         db.horario_disponibilidad.findAll({ where: { docenteId: docentes, tipo: 'defensa', fecha }, transaction }),
-        db.detalle_periodo.findAll({ where: { docenteId: docentes, id_periodo: periods.map(row => row.id_periodo) }, transaction }),
-        db.terna.findAll({ where: { idEstadoTerna: 4 }, transaction })
+        db.detalle_periodo.findAll({ where: { docenteId: docentes }, transaction }),
+        db.terna.findAll({ transaction })
     ]);
     const reservas = scheduled.map(row => row.defensa).filter(row => row && row.fecha === fecha);
-    const clasesEnFecha = clases.filter(row => {
-        const dates = /\[SAP (\d{4}-\d{2}-\d{2}) (\d{4}-\d{2}-\d{2})\]/.exec(row.observacion || '');
-        return !dates || (dates[1] <= fecha && dates[2] >= fecha);
-    });
+    const clasesEnFecha = clases.filter(row => effectiveClass(row, periods.find(period => period.id_periodo === row.id_periodo), fecha));
     return { terna, details, docentes, disponibilidad, clases: clasesEnFecha, reservas, dia: new Date(`${fecha}T12:00:00Z`).getUTCDay() || 7 };
 }
 
