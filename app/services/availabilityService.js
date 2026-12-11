@@ -24,11 +24,15 @@ async function get(user, docenteId, fecha) {
     const defensas = scheduled.filter(row => row.defensa?.fecha === fecha &&
         Array.isArray(row.defensa.docentes) && row.defensa.docentes.map(String).includes(String(docenteId)))
         .map(row => ({ ternaId: row.ternaId, inicio: row.defensa.inicio, fin: row.defensa.fin }));
+    const provisional = await db.defensaSolicitud.findAll({ where: { fecha, estado: 'SOLICITADA',
+        venceEn: { [db.Sequelize.Op.gt]: new Date() } } });
+    const reservas = provisional.filter(row => row.participantes.some(person => String(person.docenteId) === String(docenteId)))
+        .map(row => ({ inicio: row.inicio.slice(0, 5), fin: row.fin.slice(0, 5) }));
     const conflictos = defensas.flatMap(defense => clases.filter(clase => overlap(defense, clase))
         .map(clase => ({ ternaId: defense.ternaId, asignacionId: clase.asignacionId,
             message: 'Clase y defensa coinciden. Se conservan ambas; requiere resolución administrativa.' })));
-    return { docenteId: String(docenteId), fecha, declarada, clases, defensas, conflictos,
-        efectiva: subtract(declared, [...clases, ...defensas]), zonaHoraria: 'America/Tegucigalpa' };
+    return { docenteId: String(docenteId), fecha, declarada, clases, defensas, reservas, conflictos,
+        efectiva: subtract(declared, [...clases, ...defensas, ...reservas]), zonaHoraria: 'America/Tegucigalpa' };
 }
 
 async function academicDefenseWarning(schedules, period, transaction) {

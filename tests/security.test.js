@@ -2,6 +2,8 @@
 
 jest.mock('../app/config/db', () => ({
     Sequelize: require('sequelize'),
+    practica: { findByPk: jest.fn() },
+    defensaSolicitud: { findAll: jest.fn(), findByPk: jest.fn() },
     users: { findByPk: jest.fn(), create: jest.fn(), update: jest.fn() },
     permissions: { findOne: jest.fn() },
     userPermission: { findOne: jest.fn(), create: jest.fn() },
@@ -24,6 +26,7 @@ jest.mock('../app/services/gcpBucketService', () => ({
     verifyUploadedFile: jest.fn(),
     generateTemplateDownloadUrl: jest.fn()
 }));
+jest.mock('../app/services/practicaMailService', () => ({ queue: jest.fn().mockResolvedValue(undefined) }));
 
 const express = require('express');
 const bcrypt = require('bcrypt');
@@ -60,6 +63,7 @@ beforeAll(async () => {
 
 beforeEach(async () => {
     jest.resetAllMocks();
+    db.practica.findByPk.mockResolvedValue({ fecha_inicio: '2000-01-01', fecha_final: '2000-03-01', estado: 'INICIADA' });
     db.sequelizeInstance.transaction.mockImplementation(async callback => callback({ LOCK: { UPDATE: 'UPDATE' } }));
     const pass = await bcrypt.hash('Current-password-123', 4);
     users = {
@@ -329,6 +333,8 @@ test('monograph endpoints preserve repeated corrections and reviewer order for t
     const file = { archivoId: 3, userId: alumnoId, fileTypeId: 6, storedName: 'monografia-1.pdf',
         userFolder: `${alumnoId}-ariel-calix-pruebas`, status: 'PENDING', fileStatus: 'PENDING',
         get: () => ({ ...file }), update: jest.fn(async values => Object.assign(file, values)) };
+    file.revision = { cargaPendiente: { userId: alumnoId, fileTypeId: 6, storedName: file.storedName,
+        status: 'PENDING', fileStatus: 'PENDING', usuario: alumnoId, rol: 3, versionAnterior: null } };
     db.terna.findByPk.mockResolvedValue(terna);
     db.terna.findAll.mockResolvedValue([terna]);
     db.alumno.findByPk.mockResolvedValue({ alumnoId, nombre: 'Ariel Calix (Pruebas)' });
@@ -339,7 +345,7 @@ test('monograph endpoints preserve repeated corrections and reviewer order for t
     db.file.findByPk.mockResolvedValue(file);
     db.file.findOne.mockResolvedValue(file);
     const metadata = userId => request('GET', '/ternas/getMonografiaCompleta?ternaId=8', undefined, userId);
-    const confirm = () => request('PATCH', '/files/updateFileStatus', { id: 3, status: 'UPLOADED' }, alumnoId);
+    const confirm = () => request('PATCH', '/files/updateFileStatus', { id: 3, status: 'UPLOADED', cargaId: file.revision.cargaPendiente?.storedName }, alumnoId);
     const review = (userId, fileStatus, extra = {}) => request('PATCH', '/files/updateFileStatus', {
         id: 3, fileStatus, etapa: file.revision.etapa, version: file.storedName, ...extra
     }, userId);
@@ -371,7 +377,9 @@ test('monograph endpoints preserve repeated corrections and reviewer order for t
             expect((await metadata(teacher.docenteId)).body.puedeRevisar).toBe(false);
             storage.verifyUploadedFile.mockRejectedValueOnce({ status: 400, message: 'El PDF todavía no existe en GCP.' });
             expect((await confirm()).status).toBe(400);
-            expect(file.status).toBe('PENDING');
+            expect(file.status).toBe('UPLOADED');
+            expect(file.storedName).toBe(previous);
+            expect(file.fileStatus).toBe('CHANGE_REQUESTED');
             expect((await confirm()).status).toBe(200);
             expect(file.revision.etapa).toBe(teacher.rol);
             expect(file.fileStatus).toBe('PENDING');
@@ -387,7 +395,7 @@ test('monograph endpoints preserve repeated corrections and reviewer order for t
         monografia: { fileStatus: 'DELIVERED', revision: { etapa: 'defensa', fechaInicioRevision: null, fechaInicioAlumno: null } } });
     expect(final.monografia.revision.historial.filter(item => item.accion === 'aprobacion').map(item => item.usuario)).toEqual(['5722', '6408', '9599']);
     expect(final.monografia.revision.historial.filter(item => item.accion === 'entrega')).toHaveLength(7);
-    expect((await metadata('9599')).body.puedeAgendar).toBe(true);
+    expect((await metadata('9599')).body.puedeAgendar).toBe(false);
     expect(db.file.findByPk).toHaveBeenCalledWith(3, expect.objectContaining({ lock: 'UPDATE' }));
 });
 
@@ -414,21 +422,26 @@ test('replacement uploads also reuse the first folder registered for the student
     db.alumno.findByPk.mockResolvedValue({ nombre: 'Nombre corregido' });
     const current = { archivoId: 12, userId: '3', fileTypeId: 1, status: 'UPLOADED', fileStatus: 'CHANGE_REQUESTED', update: jest.fn() };
     current.update.mockImplementation(async values => ({ ...current, ...values }));
-    db.file.findOne.mockResolvedValueOnce(current).mockResolvedValueOnce({ userFolder: '3-original' });
+    db.file.findOne.mockResolvedValueOnce(current).mockResolvedValueOnce(current).mockResolvedValueOnce({ userFolder: '3-original' });
     storage.generateSignedUrlByUser.mockResolvedValue({ userFolder: '3-original', storedName: 'Gestion_Practicas/3-original/new-file.pdf', uploadUrl: 'signed-upload' });
     const result = await request('POST', '/files/update-signed-urls', { archivoId: 12, userId: '3', fileTypeId: 1,
         file: { fileName: 'new-file.pdf', contentType: 'application/pdf', size: 10 } }, '3');
     expect(result.status).toBe(200);
     expect(storage.generateSignedUrlByUser).toHaveBeenCalledWith(expect.objectContaining({ userFolder: '3-original' }));
-    expect(current.update).toHaveBeenCalledWith(expect.objectContaining({ userFolder: '3-original' }), expect.anything());
+    expect(current.update).toHaveBeenCalledWith(expect.objectContaining({ revision: {
+        cargaPendiente: expect.objectContaining({ userFolder: '3-original' })
+    } }), expect.anything());
 });
 
 test('uploaded state requires verification and students cannot request review changes', async () => {
-    const file = { userId: '3', fileTypeId: 1, status: 'PENDING', update: jest.fn() };
+    const file = { userId: '3', fileTypeId: 1, status: 'PENDING', update: jest.fn(), revision: {
+        cargaPendiente: { userId: '3', fileTypeId: 1, storedName: 'synthetic/pending.pdf', usuario: '3', rol: 3,
+            status: 'PENDING', fileStatus: 'PENDING', versionAnterior: null }
+    } };
     db.file.findByPk.mockResolvedValue(file);
     expect((await request('PATCH', '/files/updateFileStatus', { id: 1, fileStatus: 'CHANGE_REQUESTED' }, '3')).status).toBe(403);
     storage.verifyUploadedFile.mockRejectedValue({ status: 400, message: 'Missing upload' });
-    expect((await request('PATCH', '/files/updateFileStatus', { id: 1, status: 'UPLOADED' }, '3')).status).toBe(400);
+    expect((await request('PATCH', '/files/updateFileStatus', { id: 1, status: 'UPLOADED', cargaId: 'synthetic/pending.pdf' }, '3')).status).toBe(400);
     expect(file.update).not.toHaveBeenCalled();
 });
 
@@ -555,4 +568,27 @@ test('registration does not return a successful account or invitation after a de
     }, '1');
     expect(result.status).toBe(500);
     expect(result.body.invitationToken).toBeUndefined();
+});
+
+// Integración HTTP del ciclo nuevo: Express aislado, ORM sintético y autenticación existente.
+test('practice cycle read is scoped to the authenticated student and keeps missing defense explicit', async () => {
+    const terna = { ternaId: 1, alumnoId: '3', defensa: null };
+    db.terna.findByPk.mockResolvedValue(terna); db.terna.findAll.mockResolvedValue([terna]);
+    db.file.findAll.mockResolvedValue([]); db.defensaSolicitud.findAll.mockResolvedValue([]);
+    const own = await request('GET', '/ternas/1/ciclo', undefined, '3');
+    expect(own.status).toBe(200); expect(own.body).toMatchObject({ ternaId: 1, solicitudes: [], puedeEditar: false, puedeSolicitar: false });
+    expect((await request('GET', '/ternas/1/ciclo', undefined, '4')).status).toBe(403);
+});
+
+test('practice date route retains administrative responsibility and validates dates before persistence', async () => {
+    const body = { fecha_inicio: '2099-05-01', fecha_final: '2099-04-01', iniciada: false };
+    expect((await request('PUT', '/ternas/1/practica', body, '2')).status).toBe(403);
+    expect((await request('PUT', '/ternas/1/practica', body, '1')).status).toBe(400);
+});
+
+test('defense response route rejects invalid request identity and forged student confirmations', async () => {
+    const body = { solicitudId: 'invalid', aceptar: true };
+    expect((await request('POST', '/ternas/defensa/responder', body, '2')).status).toBe(400);
+    expect((await request('POST', '/ternas/defensa/responder', body, '3')).status).toBe(403);
+    expect(db.defensaSolicitud.findByPk).not.toHaveBeenCalled();
 });

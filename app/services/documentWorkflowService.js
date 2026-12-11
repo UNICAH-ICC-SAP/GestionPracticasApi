@@ -6,7 +6,7 @@ const { requireDocumentTypeAccess } = require('./ternaDocumentService');
 const STAGES = ['tecnico', 'estilo', 'coordina', 'defensa'];
 
 async function studentTerna(userId, transaction) {
-    const ternas = await db.terna.findAll({ where: { alumnoId: userId, idEstadoTerna: { [db.Sequelize.Op.in]: [2, 3, 4] } }, transaction,
+    const ternas = await db.terna.findAll({ where: { alumnoId: userId }, transaction,
         ...(transaction ? { lock: transaction.LOCK.UPDATE } : {}) });
     if (ternas.length !== 1) throw { status: 409, message: 'El alumno necesita una única terna activa.' };
     return ternas[0];
@@ -18,23 +18,49 @@ async function uploadAccess(user, userId, type, current, transaction) {
     if (!Number.isInteger(type) || type < 1 || type > 8) throw { status: 400, message: 'Tipo de documento no válido.' };
     const teacherDocument = [7, 8].includes(type);
     if ((Number(user.roleId) === 2 && !teacherDocument) ||
-        (Number(user.roleId) === 3 && (teacherDocument || String(user.userId) !== String(userId)))) {
-        throw { status: 403, message: 'El docente solo entrega Solicitud de Práctica y Constancia de Finalización; los demás documentos los entrega el alumno.' };
+        (Number(user.roleId) === 3 && String(user.userId) !== String(userId))) {
+        throw { status: 403, message: 'Solo el alumno titular o el coordinador de terna para los documentos 7 y 8 pueden realizar esta entrega.' };
     }
-    if (Number(user.roleId) === 3 && current && current.status === 'UPLOADED' && current.fileStatus !== 'CHANGE_REQUESTED') {
+    if (Number(user.roleId) === 2) {
+        const terna = await studentTerna(userId, transaction);
+        const coordinator = await db.detalleTerna.findOne({ where: {
+            ternaId: terna.ternaId, docenteId: user.userId, rol: 'coordina'
+        }, transaction });
+        if (!coordinator) throw { status: 403, message: 'Solo el coordinador de esta terna puede entregar los documentos 7 y 8.' };
+    }
+    if (current && current.status === 'UPLOADED' && current.fileStatus !== 'CHANGE_REQUESTED') {
         throw { status: 409, message: 'El documento ya está en revisión o aprobado. Espera una solicitud de cambios.' };
     }
     if (type === 6) {
         const terna = await studentTerna(userId, transaction);
+        const practice = await db.practica.findByPk(terna.ternaId, { transaction });
+        if (!require('./practicaRules').practiceIndicators(practice).puedeEntregarMonografia) {
+            throw { status: 409, message: practice ? 'La monografía se habilita 14 días naturales antes de finalizar la práctica.' : 'Coordinación debe configurar las fechas de práctica antes de entregar la monografía.' };
+        }
         if (terna.idEstadoTerna === 4 || terna.defensa || current?.revision?.etapa === 'defensa') {
             throw { status: 409, message: 'La monografía ya está aprobada para defensa.' };
         }
     }
 }
 
+async function deliveryTypes(user, userId) {
+    if (Number(user.roleId) === 3) {
+        if (String(user.userId) !== String(userId)) return [];
+        const ternas = await db.terna.findAll({ where: { alumnoId: userId } });
+        const practice = ternas.length === 1 ? await db.practica.findByPk(ternas[0].ternaId) : null;
+        return [1, 2, 3, 4, 5, 7, 8].concat(require('./practicaRules').practiceIndicators(practice).puedeEntregarMonografia ? [6] : []).sort((a, b) => a - b);
+    }
+    if (Number(user.roleId) !== 2) return [];
+    const terna = await studentTerna(userId);
+    const coordinator = await db.detalleTerna.findOne({ where: {
+        ternaId: terna.ternaId, docenteId: user.userId, rol: 'coordina'
+    } });
+    return coordinator ? [7, 8] : [];
+}
+
 function revisionOf(file) {
     // Los archivos antiguos se revisan desde técnico: no se inventan aprobaciones previas.
-    const revision = file.revision || { etapa: 'tecnico' };
+    const revision = { etapa: 'tecnico', ...(file.revision || {}) };
     let fechaInicioRevision = null;
     let fechaInicioAlumno = null;
     const historial = (Array.isArray(revision.historial) ? revision.historial : []).map(item => {
@@ -65,7 +91,7 @@ async function transition(user, file, body, transaction) {
     if (body.status === 'UPLOADED') {
         await uploadAccess(user, file.userId, Number(file.fileTypeId), file, transaction);
         if (file.status !== 'PENDING') throw { status: 409, message: 'La carga ya fue confirmada.' };
-        const changes = { status: 'UPLOADED', fileStatus: [7, 8].includes(Number(file.fileTypeId)) ? 'DELIVERED' : 'PENDING' };
+        const changes = { status: 'UPLOADED', fileStatus: 'PENDING' };
         if (Number(file.fileTypeId) === 6) {
             const terna = await studentTerna(file.userId, transaction);
             const revision = revisionOf(file);
@@ -75,6 +101,12 @@ async function transition(user, file, body, transaction) {
                 historial: [...revision.historial, { accion: 'entrega', etapa: revision.etapa, usuario: user.userId,
                     version: file.storedName, fechaInicio: revision.fechaInicioAlumno, fecha }] };
             await terna.update({ idEstadoTerna: 3 }, { transaction });
+        } else {
+            const revision = file.revision || {};
+            changes.revision = { ...revision, historial: [...(revision.historial || []), {
+                accion: 'entrega', usuario: user.userId, rol: Number(user.roleId),
+                version: file.storedName, fecha: new Date().toISOString()
+            }] };
         }
         return changes;
     }
@@ -85,11 +117,29 @@ async function transition(user, file, body, transaction) {
     if (body.status !== undefined || !['DELIVERED', 'CHANGE_REQUESTED'].includes(body.fileStatus)) {
         throw { status: 400, message: 'Operación de revisión no válida.' };
     }
+    if (Number(file.fileTypeId) !== 6) {
+        if (Number(user.roleId) !== 1) throw { status: 403, message: 'La revisión administrativa corresponde al coordinador académico.' };
+        if (file.status !== 'UPLOADED' || (file.fileStatus !== 'PENDING' &&
+            !(file.fileStatus === 'DELIVERED' && body.fileStatus === 'CHANGE_REQUESTED'))) {
+            throw { status: 409, message: 'El documento no admite esta revisión.' };
+        }
+        if (body.version !== file.storedName) throw { status: 409, message: 'La versión cambió. Actualiza la pantalla antes de revisar.' };
+        const comment = typeof body.comentario === 'string' ? body.comentario.trim() : '';
+        if (comment.length > 2000 || (body.fileStatus === 'CHANGE_REQUESTED' && !comment)) {
+            throw { status: 400, message: 'Indica los cambios solicitados (máximo 2000 caracteres).' };
+        }
+        const revision = file.revision || {};
+        return { fileStatus: body.fileStatus, revision: { ...revision,
+            historial: [...(revision.historial || []), {
+                accion: body.fileStatus === 'DELIVERED' ? 'aprobacion' : 'cambios',
+                usuario: user.userId, rol: Number(user.roleId), comentario: comment,
+                version: file.storedName, fecha: new Date().toISOString()
+            }] } };
+    }
     if (![1, 2].includes(Number(user.roleId))) throw { status: 403, message: 'Solo los docentes asignados pueden revisar documentos.' };
-    if (file.status !== 'UPLOADED' || reviewStatus(file) !== 'PENDING' || [7, 8].includes(Number(file.fileTypeId))) {
+    if (file.status !== 'UPLOADED' || reviewStatus(file) !== 'PENDING') {
         throw { status: 409, message: 'El documento no está pendiente de revisión.' };
     }
-    if (Number(file.fileTypeId) !== 6) return { fileStatus: body.fileStatus };
     const terna = await studentTerna(file.userId, transaction);
     const revision = revisionOf(file);
     if (terna.defensa || Number(terna.idEstadoTerna) === 4 || revision.esperandoCambios) {
@@ -122,4 +172,64 @@ async function transition(user, file, body, transaction) {
     };
 }
 
-module.exports = { uploadAccess, transition, revisionOf, reviewStatus, studentTerna };
+async function storedTransition(user, file, body, transaction) {
+    const pending = file.revision?.cargaPendiente;
+    let changes;
+    if (body.status === 'UPLOADED' && pending) {
+        if (body.cargaId !== pending.storedName || String(pending.usuario) !== String(user.userId)) {
+            throw { status: 409, message: 'La reserva de carga cambió. Vuelve a entregar el documento.' };
+        }
+        await uploadAccess(user, file.userId, Number(file.fileTypeId), file, transaction);
+        const { cargaPendiente, ...revision } = file.revision;
+        const { usuario, rol, versionAnterior, ...metadata } = cargaPendiente;
+        delete metadata.fecha;
+        if (versionAnterior && versionAnterior !== file.storedName) {
+            throw { status: 409, message: 'El documento vigente cambió durante la carga.' };
+        }
+        // Solo los metadatos autorizados de una reserva del servidor pueden activarse.
+        await require('./gcpBucketService').verifyUploadedFile(metadata);
+        const candidate = { ...metadata, revision };
+        changes = { ...metadata, ...await transition(user, candidate, body, transaction) };
+        if (file.status === 'UPLOADED') {
+            const previous = {};
+            for (const key of ['originalName', 'storedName', 'mimeType', 'sizeBytes', 'provider', 'bucketName', 'fileUrl']) {
+                previous[key] = file[key];
+            }
+            changes.revision.versiones = [...(revision.versiones || []), previous];
+        }
+        changes.revision.entregaActual = { usuario, rol, fecha: new Date().toISOString(), version: metadata.storedName };
+    } else if (body.status === 'FAILED' && pending) {
+        if (body.cargaId !== pending.storedName || String(pending.usuario) !== String(user.userId)) {
+            throw { status: 409, message: 'La reserva de carga cambió.' };
+        }
+        const revision = { ...file.revision };
+        delete revision.cargaPendiente;
+        changes = { revision, ...(file.status === 'UPLOADED' ? {} : { status: 'FAILED' }) };
+    } else {
+        if (body.status === 'UPLOADED') {
+            throw { status: 409, message: 'Solicita una nueva URL antes de confirmar la entrega.' };
+        }
+        changes = await transition(user, file, body, transaction);
+    }
+    return changes;
+}
+
+async function notifyTransition(file, changes, transaction) {
+    const ternas = await db.terna.findAll({ where: { alumnoId: file.userId }, transaction });
+    if (ternas.length !== 1) return;
+    const terna = ternas[0];
+    const history = changes.revision?.historial;
+    if (!history?.length) return;
+    const last = history[history.length - 1];
+    const identity = `${file.archivoId}:${history.length}`;
+    let event, recipients;
+    if (Number(file.fileTypeId) === 6) {
+        if (last.accion === 'cambios') { event = 'CAMBIOS_MONOGRAFIA'; recipients = ['student']; }
+        else if (changes.revision.etapa === 'defensa') { event = 'MONOGRAFIA_APROBADA'; recipients = ['student', 'admin']; }
+        else { event = last.accion === 'entrega' && history.some(item => item.accion === 'cambios') ? 'CORRECCION' : 'REVISION'; recipients = [changes.revision.etapa]; }
+    } else if (last.accion === 'entrega') { event = 'ENTREGA_ADMIN'; recipients = ['admin']; }
+    else if (last.accion === 'cambios') { event = 'CAMBIOS_ADMIN'; recipients = ['student', ...([7, 8].includes(Number(file.fileTypeId)) ? ['coordina'] : [])]; }
+    if (event) await require('./practicaMailService').queue(terna, event, identity, recipients, transaction);
+}
+
+module.exports = { storedTransition, uploadAccess, transition, revisionOf, reviewStatus, studentTerna, deliveryTypes, notifyTransition };

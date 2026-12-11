@@ -149,5 +149,6 @@ db.file.belongsTo(db.users, {
 });
 
 require('../models/cargaDocumentalModels')(db);
+require('../models/practicaModels')(db);
 
 module.exports = db;

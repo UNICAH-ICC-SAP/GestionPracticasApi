@@ -17,13 +17,6 @@ async function addSeccionesObservacion(sequelize) {
 module.exports = addSeccionesObservacion;
 
 if (require.main === module) {
-    const db = require('../config/db');
-
-    addSeccionesObservacion(db.sequelize)
-        .then(() => console.info('Columna detalle_periodo.observacion disponible.'))
-        .catch(error => {
-            console.error('No se pudo migrar detalle_periodo:', error.message);
-            process.exitCode = 1;
-        })
-        .finally(() => db.sequelize.close());
+    void require('./runMigrations').runCommand('migrate', { only: 'addSeccionesObservacion' })
+        .then(code => { process.exitCode = code; });
 }

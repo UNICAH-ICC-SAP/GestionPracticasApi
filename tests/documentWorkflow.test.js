@@ -2,6 +2,7 @@
 
 jest.mock('../app/config/db', () => ({
     Sequelize: require('sequelize'),
+    practica: { findByPk: jest.fn() },
     terna: { findAll: jest.fn() }, detalleTerna: { findOne: jest.fn() }
 }));
 jest.mock('../app/services/accessService', () => ({ canAccessStudent: jest.fn() }));
@@ -19,6 +20,7 @@ let file;
 
 beforeEach(() => {
     jest.resetAllMocks();
+    db.practica.findByPk.mockResolvedValue({ fecha_inicio: '2000-01-01', fecha_final: '2000-03-01', estado: 'INICIADA' });
     canAccessStudent.mockResolvedValue(true);
     terna = { ternaId: 1, alumnoId: student.userId, idEstadoTerna: 2, update: jest.fn() };
     file = { userId: student.userId, fileTypeId: 6, storedName: 'version-1.pdf', status: 'PENDING', fileStatus: 'PENDING' };
@@ -31,16 +33,21 @@ function reviewBody(fileStatus, extra = {}) {
     return { fileStatus, version: file.storedName, etapa: file.revision?.etapa || 'tecnico', ...extra };
 }
 
-test('students submit for approval and cannot upload teacher-only documents', async () => {
-    await expect(workflow.uploadAccess(student, student.userId, 7)).rejects.toMatchObject({ status: 403 });
-    await expect(workflow.uploadAccess(student, student.userId, 8)).rejects.toMatchObject({ status: 403 });
+test('students can submit all seven administrative types for approval', async () => {
+    for (const type of [1, 2, 3, 4, 5, 7, 8]) {
+        await expect(workflow.uploadAccess(student, student.userId, type)).resolves.toBeUndefined();
+    }
     const result = await workflow.transition(student, { ...file, fileTypeId: 1 }, { status: 'UPLOADED', fileStatus: 'DELIVERED' }, transaction);
     expect(result.fileStatus).toBe('PENDING');
 });
 
-test.each([7, 8])('teacher document %i is delivered immediately after verified upload', async type => {
-    const result = await workflow.transition(technical, { ...file, fileTypeId: type }, { status: 'UPLOADED' }, transaction);
-    expect(result).toEqual({ status: 'UPLOADED', fileStatus: 'DELIVERED' });
+test.each([7, 8])('only the actual coordinator can submit type %i, always for administrative review', async type => {
+    await expect(workflow.uploadAccess(technical, student.userId, type)).rejects.toMatchObject({ status: 403 });
+    await expect(workflow.uploadAccess(style, student.userId, type)).rejects.toMatchObject({ status: 403 });
+    const result = await workflow.transition(coordinator, { ...file, fileTypeId: type }, { status: 'UPLOADED' }, transaction);
+    expect(result).toMatchObject({ status: 'UPLOADED', fileStatus: 'PENDING', revision: {
+        historial: [{ accion: 'entrega', usuario: coordinator.userId, rol: 2, version: file.storedName }]
+    } });
 });
 
 test('teachers cannot upload student documents or monographs', async () => {

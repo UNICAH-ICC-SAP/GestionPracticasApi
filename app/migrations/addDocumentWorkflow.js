@@ -12,8 +12,6 @@ async function migrate(sequelize) {
 
 module.exports = migrate;
 if (require.main === module) {
-    const db = require('../config/db');
-    migrate(db.sequelize).then(() => console.info('Flujo de documentos y defensa actualizado.'))
-        .catch(error => { console.error(error.message); process.exitCode = 1; })
-        .finally(() => db.sequelize.close());
+    void require('./runMigrations').runCommand('migrate', { only: 'addDocumentWorkflow' })
+        .then(code => { process.exitCode = code; });
 }

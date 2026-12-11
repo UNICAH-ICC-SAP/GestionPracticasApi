@@ -2,9 +2,7 @@
 
 const db = require('../config/db');
 const Plantilla_Correo = db.plantilla_correo;
-const AccionesPlantillaCorreo = db.accionCorreo;
-const nodemailer = require('nodemailer'); // Importar Nodemailer
-const he = require('he');
+const { sendTemplate } = require('../services/emailService');
 require('dotenv').config();
 
 module.exports = {
@@ -148,40 +146,12 @@ async function enviarCorreo(req, res) {
         return res.status(400).json({ message: 'La acción y el correo de destino son requeridos.' });
     }
 
-    let transporter;
     try {
-        const response = await AccionesPlantillaCorreo.findOne({
-            where: { accion },
-            include: [{ model: Plantilla_Correo }]
-        });
-        if (!response || !response.plantilla_correo) {
-            return res.status(404).send({ message: 'Plantilla no encontrada o inactiva.' });
-        }
-        const template = response.plantilla_correo.get({ plain: true });
-        if (!template.estado) return res.status(404).send({ message: 'Plantilla no encontrada o inactiva.' });
-
-        let cuerpo = template.cuerpo;
-        Object.entries(req.body).forEach(([key, value]) => {
-            cuerpo = cuerpo.split(`{{${key}}}`).join(he.encode(String(value)));
-        });
-        transporter = nodemailer.createTransport({
-            service: 'gmail',
-            host: 'smtp.gmail.com',
-            port: 587,
-            secure: false,
-            requireTLS: true,
-            auth: { user: template.correo_origen, pass: template.correo_password }
-        });
-        await transporter.sendMail({
-            from: template.correo_origen,
-            to: correoDestino,
-            subject: template.asunto,
-            html: cuerpo
-        });
+        await sendTemplate(accion, req.body);
         return res.status(200).send({ message: 'Correo enviado exitosamente.' });
-    } catch {
-        return res.status(500).send({ message: 'No se pudo enviar el correo.' });
-    } finally {
-        if (transporter) transporter.close();
+    } catch (error) {
+        return res.status(error.status === 404 ? 404 : 500).send({
+            message: error.status === 404 ? 'Plantilla no encontrada o inactiva.' : 'No se pudo enviar el correo.'
+        });
     }
 }

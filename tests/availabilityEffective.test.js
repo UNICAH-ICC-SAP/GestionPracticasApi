@@ -1,6 +1,7 @@
 'use strict';
 
 jest.mock('../app/config/db', () => ({
+    Sequelize: require('sequelize'), defensaSolicitud: { findAll: jest.fn() },
     horario_disponibilidad: { findAll: jest.fn() }, detalle_periodo: { findAll: jest.fn() },
     periodos: { findAll: jest.fn() }, terna: { findAll: jest.fn() }
 }));
@@ -16,6 +17,7 @@ const fecha = '2099-12-07';
 
 beforeEach(() => {
     jest.resetAllMocks();
+    db.defensaSolicitud.findAll.mockResolvedValue([]);
     db.periodos.findAll.mockResolvedValue([period]);
     db.detalle_periodo.findAll.mockResolvedValue([assignment]);
     db.horario_disponibilidad.findAll.mockResolvedValue([{ docenteId: 'D1', franja_inicio: '08:00', franja_fin: '16:00', disponible: 1 }]);

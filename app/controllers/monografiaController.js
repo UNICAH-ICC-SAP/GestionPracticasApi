@@ -4,6 +4,8 @@ const db = require('../config/db');
 const { canAccessStudent } = require('../services/accessService');
 const { revisionOf, reviewStatus } = require('../services/documentWorkflowService');
 const defensa = require('../services/defensaService');
+const practica = require('../services/practicaService');
+const rules = require('../services/practicaRules');
 
 function handler(fn) {
     return async (req, res) => {
@@ -23,6 +25,7 @@ module.exports = {
         const revision = mono ? revisionOf(mono) : null;
         const current = details.find(row => row.rol === revision?.etapa);
         const alumno = await db.alumno.findByPk(terna.alumnoId);
+        const practice = await db.practica.findByPk(terna.ternaId);
         if (!alumno) throw { status: 404, message: 'El alumno de esta terna no existe.' };
         return {
             ternaId: terna.ternaId, idEstadoTerna: terna.idEstadoTerna,
@@ -31,16 +34,19 @@ module.exports = {
             docentes: details.map(row => ({ ...teachers.find(teacher => String(teacher.docenteId) === String(row.docenteId))?.get({ plain: true }), rol: roles[row.rol], rolId: row.rol })),
             monografia: mono ? { ...mono.get({ plain: true }), revision, fileStatus: reviewStatus(mono),
                 fileUrl: '' } : null,
-            puedeRevisar: Boolean([1, 2].includes(Number(req.user.roleId)) && [2, 3].includes(Number(terna.idEstadoTerna)) &&
+            practica: practica.data(practice), estadoMonografia: rules.monographState(mono),
+            puedeRevisar: Boolean([1, 2].includes(Number(req.user.roleId)) &&
                 !terna.defensa && mono && mono.status === 'UPLOADED' && reviewStatus(mono) === 'PENDING' &&
                 !revision.esperandoCambios && String(current?.docenteId) === String(req.user.userId)),
             puedeEntregarMonografia: Boolean(Number(req.user.roleId) === 3 && String(terna.alumnoId) === String(req.user.userId) &&
-                [2, 3].includes(Number(terna.idEstadoTerna)) && !terna.defensa && revision?.etapa !== 'defensa' &&
+                rules.practiceIndicators(practice).puedeEntregarMonografia && !terna.defensa && revision?.etapa !== 'defensa' &&
                 (!mono || mono.status !== 'UPLOADED' || reviewStatus(mono) === 'CHANGE_REQUESTED')),
-            puedeAgendar: revision?.etapa === 'defensa' && Number(terna.idEstadoTerna) === 3 &&
-                details.some(row => row.rol === 'coordina' && String(row.docenteId) === String(req.user.userId)),
+            puedeAgendar: false,
             defensa: terna.defensa || null,
-            puedeCancelar: Number(terna.idEstadoTerna) === 4 && details.some(row => row.rol === 'coordina' && String(row.docenteId) === String(req.user.userId))
+            puedeCancelar: Number(terna.idEstadoTerna) === 4 && Boolean(terna.defensa &&
+                typeof terna.defensa.inicio === 'string' &&
+                Date.parse(`${terna.defensa.fecha}T${terna.defensa.inicio.slice(0, 5)}:00-06:00`) > Date.now()) &&
+                details.some(row => row.rol === 'coordina' && String(row.docenteId) === String(req.user.userId))
         };
     }),
     slots: handler(req => defensa.slots(req.user, req.query.ternaId, req.query.fecha, req.query.duracion)),

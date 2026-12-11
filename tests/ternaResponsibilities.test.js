@@ -1,4 +1,5 @@
 'use strict';
+jest.mock('../app/services/practicaMailService', () => ({ queue: jest.fn() }));
 
 jest.mock('../app/config/db', () => ({
     Sequelize: require('sequelize'),
@@ -183,15 +184,19 @@ test('ambiguous processes for the same student fail closed without emitting a UR
     expect(storage.generateDownloadSignedUrl).not.toHaveBeenCalled();
 });
 
-describe.each([1, 2, 3, 4, 5])('administrator reviews transferred document %i', archivoId => {
+describe.each([1, 2, 3, 4, 5, 7, 8])('administrator reviews transferred document %i', archivoId => {
     test.each(['DELIVERED', 'CHANGE_REQUESTED'])('%s preserves the existing delivery workflow', async fileStatus => {
         const file = files.find(row => row.archivoId === archivoId);
         file.fileStatus = 'PENDING';
         file.update = jest.fn();
-        const response = await request('PATCH', '/files/updateFileStatus', { id: archivoId, userId: 'S1', ternaId: 10, fileStatus });
+        const response = await request('PATCH', '/files/updateFileStatus', { id: archivoId, userId: 'S1', ternaId: 10,
+            fileStatus, version: file.storedName, comentario: 'Corregir el contenido.' });
         expect(response.status).toBe(200);
         expect(response.body.message).toBe('Archivo actualizado.');
-        expect(file.update).toHaveBeenCalledWith({ fileStatus }, expect.objectContaining({ transaction: expect.anything() }));
+        expect(file.update).toHaveBeenCalledWith(expect.objectContaining({ fileStatus, revision: {
+            historial: [expect.objectContaining({ usuario: 'A1', rol: 1, version: file.storedName,
+                comentario: 'Corregir el contenido.', accion: fileStatus === 'DELIVERED' ? 'aprobacion' : 'cambios' })]
+        } }), expect.objectContaining({ transaction: expect.anything() }));
     });
 });
 

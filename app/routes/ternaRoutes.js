@@ -8,6 +8,16 @@ const apiRoutes = express.Router();
 const monografia = require('../controllers/monografiaController');
 const observations = require('../controllers/ternaObservationController');
 const payments = require('../controllers/ternaPaymentController');
+const practice = require('../controllers/practicaController');
+
+apiRoutes.get('/:ternaId/ciclo', auth.isAuth, practice.read)
+    .put('/:ternaId/practica', auth.isAuth, auth.requireAdmin, practice.configure)
+    .post('/:ternaId/supervision', auth.isAuth, practice.supervise)
+    .post('/defensa/solicitar', auth.isAuth, practice.request)
+    .post('/defensa/responder', auth.isAuth, practice.respond)
+    .post('/defensa/realizada', auth.isAuth, practice.realize)
+    .post('/defensa/evaluar', auth.isAuth, practice.evaluate)
+    .post('/defensa/resultado', auth.isAuth, practice.result);
 
 apiRoutes.post('/pago/consultar', auth.isAuth, auth.requireAdmin, payments.calculate)
     .post('/pago/excel', auth.isAuth, auth.requireAdmin, payments.excel);

@@ -2,6 +2,7 @@
 
 jest.mock('../app/config/db', () => ({
     Sequelize: require('sequelize'),
+    defensaSolicitud: { findAll: jest.fn() },
     ...Object.fromEntries(['terna', 'detalleTerna', 'alumno', 'docente', 'facultad', 'periodos', 'horario_disponibilidad', 'detalle_periodo'].map(key => [key, { findAll: jest.fn() }])),
     users: { findByPk: jest.fn() }
 }));
@@ -24,6 +25,7 @@ afterAll(async () => {
 });
 beforeEach(() => {
     jest.clearAllMocks();
+    db.defensaSolicitud.findAll.mockResolvedValue([]);
     db.users.findByPk.mockImplementation(async id => users.find(user => user.userId === id));
     for (const model of ['terna', 'detalleTerna', 'alumno', 'docente', 'facultad', 'periodos', 'horario_disponibilidad', 'detalle_periodo']) db[model].findAll.mockResolvedValue([]);
 });
