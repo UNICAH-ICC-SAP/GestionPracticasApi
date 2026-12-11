@@ -2,6 +2,7 @@
 
 jest.mock('../app/config/db', () => ({
     Sequelize: require('sequelize'),
+    practica: { findAll: jest.fn() }, defensaSolicitud: { findAll: jest.fn() },
     periodos: { findAll: jest.fn() },
     terna: { findAll: jest.fn() },
     detalleTerna: { findAll: jest.fn() },
@@ -26,6 +27,28 @@ let server;
 let baseUrl;
 let originalSecret;
 
+test('administrative reminders are derived from current versions and disappear after correction and approval', async () => {
+    db.terna.findAll.mockResolvedValue([terna(12, 2)]);
+    const documents = [1, 2, 3, 4, 5, 7, 8].map(type => ({ archivoId: type, userId: '12', fileTypeId: type,
+        status: 'UPLOADED', fileStatus: 'DELIVERED' }));
+    documents.find(row => row.fileTypeId === 1).fileStatus = 'PENDING';
+    documents.find(row => row.fileTypeId === 8).fileStatus = 'CHANGE_REQUESTED';
+    db.file.findAll.mockResolvedValue([...documents, file(12, 'defensa')]);
+    const first = (await dashboard.getResumen(admin, now)).documentacion;
+    expect(first).toMatchObject({ inicialesPendientes: 1, enRevision: 1, cambiosSolicitados: 1, monografiasAprobadas: 1,
+        recordatorios: [{ ternaId: 12, pendientes: [], enRevision: [1], cambios: [8] }] });
+    documents.forEach(row => { row.fileStatus = 'DELIVERED'; });
+    const next = (await dashboard.getResumen(admin, now)).documentacion;
+    expect(next).toMatchObject({ inicialesPendientes: 0, enRevision: 0, cambiosSolicitados: 0, recordatorios: [] });
+});
+
+test('administrative reminders do not attribute the same student files to ambiguous processes', async () => {
+    db.terna.findAll.mockResolvedValue([terna(12, 2), { ...terna(13, 2), alumnoId: '12' }]);
+    db.file.findAll.mockResolvedValue([file(12, 'defensa')]);
+    expect((await dashboard.getResumen(admin, now)).documentacion).toMatchObject({ asociacionesAmbiguas: 2,
+        monografiasAprobadas: 0, recordatorios: [] });
+});
+
 beforeAll(async () => {
     originalSecret = process.env.SECRET_TOKEN;
     process.env.SECRET_TOKEN = 'dashboard-tests-only';
@@ -43,6 +66,7 @@ afterAll(async () => {
 
 beforeEach(() => {
     jest.resetAllMocks();
+    db.practica.findAll.mockResolvedValue([]); db.defensaSolicitud.findAll.mockResolvedValue([]);
     db.periodos.findAll.mockResolvedValue([period]);
     db.terna.findAll.mockResolvedValue([]);
     db.detalleTerna.findAll.mockResolvedValue([]);
@@ -98,11 +122,11 @@ test('legacy delivered files start at technical review and do not invent approva
     expect(result.revision.tecnico).toBe(1);
 });
 
-test('scheduled defenses are not counted again as available and need no file query', async () => {
+test('scheduled defenses are not counted again as available and administrative tracking still reads documents', async () => {
     db.terna.findAll.mockResolvedValue([{ ...terna(3, 4), defensa: { fecha: '2026-11-20' } }]);
     const result = await dashboard.getResumen(admin, now);
     expect(result.indicadores).toMatchObject({ activas: 1, defensasAgendadas: 1, disponiblesDefensa: 0, enRevisionMonografia: 0 });
-    expect(db.file.findAll).not.toHaveBeenCalled();
+    expect(db.file.findAll).toHaveBeenCalledTimes(1);
 });
 
 test.each(['2026-11-17T06:00:00Z', '2026-11-18T05:59:59Z'])('period dates are inclusive and use the day in Honduras at %s', async instant => {
@@ -247,7 +271,7 @@ test('teacher API ignores a forged teacher identifier and cannot return the gene
 
 test.each([admin, student, { userId: '4', roleId: 4 }])('the teacher service rejects role $roleId before querying assignments', async user => {
     await expect(dashboard.getResumenDocente(user, now)).rejects.toMatchObject({ status: 403 });
-    expect(db.detalleTerna.findAll).not.toHaveBeenCalled();
+    expect(db.detalleTerna.findAll.mock.calls.some(([options]) => options.where?.rol)).toBe(false);
     expect(db.periodos.findAll).not.toHaveBeenCalled();
     expect(db.terna.findAll).not.toHaveBeenCalled();
 });
@@ -258,7 +282,7 @@ test('teacher API requires a teacher session and respects denied home permission
     expect((await request(admin, '', '/docente')).status).toBe(403);
     db.userPermission.findOne.mockResolvedValue({ type: 'DENY' });
     expect((await request(teacher, '', '/docente')).status).toBe(403);
-    expect(db.detalleTerna.findAll).not.toHaveBeenCalled();
+    expect(db.detalleTerna.findAll.mock.calls.some(([options]) => options.where?.rol)).toBe(false);
 });
 
 test('student documents separate sent, approved, corrections and documents delivered by teachers', async () => {
@@ -274,7 +298,7 @@ test('student documents separate sent, approved, corrections and documents deliv
     ]);
     const result = await dashboard.getResumenAlumno(student, now);
     expect(result.alumno.documentos).toMatchObject({ total: 8, pendientes: 4, enviados: 4, aprobados: 2,
-        enRevision: 2, cambiosSolicitados: 1, pendientesAlumno: 3, pendientesDocente: 1 });
+        enRevision: 2, cambiosSolicitados: 1, pendientesAlumno: 4, pendientesDocente: 1 });
     expect(result.alumno.documentos.detalle).toEqual([
         { fileTypeId: 1, responsable: 'alumno', estado: 'EN_REVISION' },
         { fileTypeId: 2, responsable: 'alumno', estado: 'APROBADO' },
@@ -282,8 +306,8 @@ test('student documents separate sent, approved, corrections and documents deliv
         { fileTypeId: 4, responsable: 'alumno', estado: 'PENDIENTE' },
         { fileTypeId: 5, responsable: 'alumno', estado: 'PENDIENTE' },
         { fileTypeId: 6, responsable: 'alumno', estado: 'EN_REVISION' },
-        { fileTypeId: 7, responsable: 'docente', estado: 'APROBADO' },
-        { fileTypeId: 8, responsable: 'docente', estado: 'PENDIENTE' }
+        { fileTypeId: 7, responsable: 'alumno', responsableAlternativo: 'coordinador', estado: 'APROBADO' },
+        { fileTypeId: 8, responsable: 'alumno', responsableAlternativo: 'coordinador', estado: 'PENDIENTE' }
     ]);
     expect(result.alumno.documentos.pendientes + result.alumno.documentos.enviados).toBe(8);
     expect(result.alumno.supervision.realizada).toBeNull();
@@ -331,7 +355,7 @@ test('an approved student monograph has no current reviewer and does not imply a
     const result = await dashboard.getResumenAlumno(student, now);
     expect(result.alumno.monografia).toMatchObject({ estado: 'APROBADA_DEFENSA', revisorActual: null, tieneCambiosPendientes: false });
     expect(result.alumno.supervision).toEqual({ realizada: null, fecha: null });
-    expect(db.detalleTerna.findAll).not.toHaveBeenCalled();
+    expect(db.detalleTerna.findAll.mock.calls.some(([options]) => options.where?.rol)).toBe(false);
 });
 
 test('ambiguous student ternas do not select or expose the wrong reviewer', async () => {
@@ -339,12 +363,12 @@ test('ambiguous student ternas do not select or expose the wrong reviewer', asyn
     db.file.findAll.mockResolvedValue([file(3, 'tecnico')]);
     const result = await dashboard.getResumenAlumno(student, now);
     expect(result.alumno.monografia).toMatchObject({ estado: 'TERNA_AMBIGUA', ternaId: null, revisorActual: null });
-    expect(db.detalleTerna.findAll).not.toHaveBeenCalled();
+    expect(db.detalleTerna.findAll.mock.calls.some(([options]) => options.where?.rol)).toBe(false);
 });
 
 test('a student without files or ternas sees eight pending documents and explicit missing records', async () => {
     const result = await dashboard.getResumenAlumno(student, now);
-    expect(result.alumno.documentos).toMatchObject({ pendientes: 8, pendientesAlumno: 6, pendientesDocente: 2, enviados: 0, aprobados: 0 });
+    expect(result.alumno.documentos).toMatchObject({ pendientes: 8, pendientesAlumno: 8, pendientesDocente: 2, enviados: 0, aprobados: 0 });
     expect(result.alumno.monografia).toMatchObject({ estado: 'SIN_TERNA', tieneObservaciones: false, revisorActual: null });
     expect(db.docente.findAll).not.toHaveBeenCalled();
 });

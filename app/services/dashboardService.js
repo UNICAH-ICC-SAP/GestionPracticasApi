@@ -3,6 +3,7 @@
 const db = require('../config/db');
 const { isAdmin } = require('./accessService');
 const { revisionOf, reviewStatus } = require('./documentWorkflowService');
+const { ADMIN_DOCUMENTS, administrativeStatus, monographState, practiceIndicators, defenseRequirements } = require('./practicaRules');
 const ROLES = ['coordina', 'estilo', 'tecnico'];
 
 function dateOnly(value) {
@@ -90,8 +91,42 @@ async function buildResumen(where, now) {
 
 async function getResumen(user, now = new Date()) {
     if (!isAdmin(user)) throw { status: 403, message: 'Solo el administrador puede consultar el informe estadístico.' };
-    const { resumen } = await buildResumen({}, now);
-    return { ...resumen, alcance: 'general' };
+    const { resumen, ternas } = await buildResumen({}, now);
+    const files = ternas.length ? await db.file.findAll({
+        where: { userId: { [db.Sequelize.Op.in]: [...new Set(ternas.map(terna => terna.alumnoId))] },
+            fileTypeId: { [db.Sequelize.Op.in]: [1, 2, 3, 4, 5, 6, 7, 8] } },
+        attributes: ['archivoId', 'userId', 'fileTypeId', 'status', 'fileStatus', 'revision'],
+        order: [['archivoId', 'DESC']], raw: true
+    }) : [];
+    return { ...resumen, alcance: 'general', documentacion: administrativeOverview(ternas, files),
+        ciclos: await lifecycleOverview(ternas, user, now, files) };
+}
+
+function administrativeOverview(ternas, files) {
+    const latest = new Map();
+    [...files].sort((a, b) => b.archivoId - a.archivoId).forEach(file => {
+        const key = `${file.userId}:${file.fileTypeId}`;
+        if (!latest.has(key)) latest.set(key, file);
+    });
+    const result = { inicialesPendientes: 0, enRevision: 0, cambiosSolicitados: 0,
+        monografiasAprobadas: 0, asociacionesAmbiguas: 0, recordatorios: [] };
+    for (const terna of ternas) {
+        if (ternas.filter(row => String(row.alumnoId) === String(terna.alumnoId)).length !== 1) {
+            result.asociacionesAmbiguas++;
+            continue;
+        }
+        const recordatorio = { ternaId: terna.ternaId, pendientes: [], enRevision: [], cambios: [] };
+        for (const type of ADMIN_DOCUMENTS) {
+            const status = administrativeStatus(latest.get(`${terna.alumnoId}:${type}`));
+            if (type <= 5 && status !== 'APROBADO') result.inicialesPendientes++;
+            if (status === 'PENDIENTE_DE_ENTREGA') recordatorio.pendientes.push(type);
+            if (status === 'EN_REVISION') { result.enRevision++; recordatorio.enRevision.push(type); }
+            if (status === 'CAMBIOS_SOLICITADOS') { result.cambiosSolicitados++; recordatorio.cambios.push(type); }
+        }
+        if (!terna.defensa && monographState(latest.get(`${terna.alumnoId}:6`)) === 'APROBADA') result.monografiasAprobadas++;
+        if (recordatorio.pendientes.length || recordatorio.enRevision.length || recordatorio.cambios.length) result.recordatorios.push(recordatorio);
+    }
+    return result;
 }
 
 async function getResumenDocente(user, now = new Date()) {
@@ -128,7 +163,7 @@ async function getResumenDocente(user, now = new Date()) {
         }
     }
     roles.forEach(group => { group.monografiasPendientes = pending.get(group.rol).size; });
-    return { ...resumen, alcance: 'docente', docente: {
+    return { ...resumen, alcance: 'docente', ciclos: await lifecycleOverview(ternas, user, now), docente: {
         roles, monografiasPendientes: new Set([...pending.values()].flatMap(ids => [...ids])).size
     } };
 }
@@ -143,7 +178,7 @@ function studentDocuments(files) {
         cambiosSolicitados: 0, pendientesAlumno: 0, pendientesDocente: 0, detalle: [] };
     for (let type = 1; type <= 8; type++) {
         const file = latest.get(type);
-        const responsable = type <= 6 ? 'alumno' : 'docente';
+        const responsable = 'alumno';
         let estado = 'PENDIENTE';
         if (file?.status === 'UPLOADED') {
             const status = reviewStatus(file);
@@ -151,15 +186,16 @@ function studentDocuments(files) {
         }
         if (estado === 'PENDIENTE' || estado === 'CAMBIOS_SOLICITADOS') {
             documentos.pendientes++;
-            if (responsable === 'alumno') documentos.pendientesAlumno++;
-            else documentos.pendientesDocente++;
+            documentos.pendientesAlumno++;
+            if ([7, 8].includes(type)) documentos.pendientesDocente++;
             if (estado === 'CAMBIOS_SOLICITADOS') documentos.cambiosSolicitados++;
         } else {
             documentos.enviados++;
             if (estado === 'APROBADO') documentos.aprobados++;
             else documentos.enRevision++;
         }
-        documentos.detalle.push({ fileTypeId: type, responsable, estado });
+        documentos.detalle.push({ fileTypeId: type, responsable, estado,
+            ...([7, 8].includes(type) ? { responsableAlternativo: 'coordinador' } : {}) });
     }
     return { documentos, monograph: latest.get(6) };
 }
@@ -170,7 +206,7 @@ async function studentMonograph(ternas, file) {
     const revision = file ? revisionOf(file) : { etapa: 'tecnico', historial: [] };
     const history = Array.isArray(revision.historial) ? revision.historial : [];
     const waiting = Boolean(file && (reviewStatus(file) === 'CHANGE_REQUESTED' || revision.esperandoCambios));
-    const pendingChanges = active.length === 1 && Number(terna.idEstadoTerna) === 3 && waiting;
+    const pendingChanges = active.length === 1 && waiting;
     let estado = 'SIN_TERNA';
     if (active.length > 1) estado = 'TERNA_AMBIGUA';
     else if (Number(terna?.idEstadoTerna) === 5) estado = 'FINALIZADA';
@@ -178,10 +214,10 @@ async function studentMonograph(ternas, file) {
     else if (active.length === 1) {
         if (!file || file.status !== 'UPLOADED') estado = 'PENDIENTE_ENTREGA';
         else if (readyForDefense(terna, file)) estado = 'APROBADA_DEFENSA';
-        else if (Number(terna.idEstadoTerna) !== 3 || !ROLES.includes(revision.etapa)) estado = 'PENDIENTE_VALIDACION';
+        else if (!ROLES.includes(revision.etapa)) estado = 'PENDIENTE_VALIDACION';
         else estado = waiting ? 'CAMBIOS_SOLICITADOS' : 'EN_REVISION';
     }
-    const details = active.length === 1 && Number(terna.idEstadoTerna) === 3 && ROLES.includes(revision.etapa)
+    const details = active.length === 1 && ROLES.includes(revision.etapa)
         ? await db.detalleTerna.findAll({ where: { ternaId: terna.ternaId, rol: revision.etapa }, attributes: ['docenteId', 'rol'], raw: true }) : [];
     const current = details.length === 1 ? details[0] : null;
     const comments = history.map((item, index) => ({ ...item, index }))
@@ -213,16 +249,78 @@ async function getResumenAlumno(user, now = new Date()) {
         db.periodos.findAll({ attributes: ['id_periodo', 'fecha_inicio', 'fecha_final'], raw: true }),
         db.terna.findAll({ where: { alumnoId: user.userId }, attributes: ['ternaId', 'alumnoId', 'idEstadoTerna', 'defensa'], order: [['ternaId', 'DESC']], raw: true }),
         db.file.findAll({ where: { userId: user.userId, fileTypeId: { [db.Sequelize.Op.in]: [1, 2, 3, 4, 5, 6, 7, 8] } },
-            attributes: ['archivoId', 'fileTypeId', 'status', 'fileStatus', 'revision'], order: [['archivoId', 'DESC']], raw: true })
+            attributes: ['archivoId', 'userId', 'fileTypeId', 'status', 'fileStatus', 'revision'], order: [['archivoId', 'DESC']], raw: true })
     ]);
     const { documentos, monograph } = studentDocuments(files);
+    const ciclos = await lifecycleOverview(ternas, user, now, files);
     return {
-        periodo: selectPeriod(periods, currentDate(now)), actualizadoEn: now.toISOString(), alcance: 'alumno',
+        periodo: selectPeriod(periods, currentDate(now)), actualizadoEn: now.toISOString(), alcance: 'alumno', ciclos,
         alumno: {
             documentos, monografia: await studentMonograph(ternas, monograph),
-            supervision: { realizada: null, fecha: null }
+            supervision: { realizada: ciclos.length === 1 && ciclos[0].practica ? Boolean(ciclos[0].practica.supervisadaEn) : null,
+                fecha: ciclos.length === 1 ? ciclos[0].practica?.supervisadaEn || null : null }
         }
     };
+}
+
+async function lifecycleOverview(ternas, user, now, knownFiles) {
+    if (!ternas.length) return [];
+    const ids = ternas.map(row => row.ternaId);
+    const [practices, requests, details, files] = await Promise.all([
+        db.practica.findAll({ where: { ternaId: { [db.Sequelize.Op.in]: ids } }, raw: true }),
+        db.defensaSolicitud.findAll({ where: { ternaId: { [db.Sequelize.Op.in]: ids } }, order: [['creadaEn', 'DESC']], raw: true }),
+        db.detalleTerna.findAll({ where: { ternaId: { [db.Sequelize.Op.in]: ids } }, attributes: ['ternaId', 'docenteId', 'rol'], raw: true }),
+        knownFiles || db.file.findAll({ where: { userId: { [db.Sequelize.Op.in]: [...new Set(ternas.map(row => row.alumnoId))] } },
+            attributes: ['archivoId', 'userId', 'fileTypeId', 'status', 'fileStatus', 'revision'], order: [['archivoId', 'DESC']], raw: true })
+    ]);
+    return ternas.map(terna => {
+        const ambiguous = ternas.filter(item => String(item.alumnoId) === String(terna.alumnoId)).length !== 1;
+        const row = practices.find(item => item.ternaId === terna.ternaId);
+        const practice = row ? { ...practiceIndicators(row, now), supervisadaEn: row.supervisadaEn || null } : null;
+        const ownedFiles = ambiguous ? [] : files.filter(item => String(item.userId || user.userId) === String(terna.alumnoId));
+        const latest = new Map();
+        [...ownedFiles].sort((a, b) => b.archivoId - a.archivoId).forEach(item => { if (!latest.has(Number(item.fileTypeId))) latest.set(Number(item.fileTypeId), item); });
+        const mono = latest.get(6), monografia = monographState(mono);
+        const role = details.find(item => item.ternaId === terna.ternaId && String(item.docenteId) === String(user.userId))?.rol;
+        const pending = [];
+        const student = Number(user.roleId) === 3, admin = Number(user.roleId) === 1;
+        if (ambiguous) pending.push('Asociación documental ambigua; requiere revisión administrativa');
+        if (!practice) { if (admin) pending.push('Configurar fechas de práctica'); }
+        else {
+            if (practice.supervisionPendiente && (student || role === 'coordina')) pending.push('Supervisión de práctica pendiente');
+            if (student && practice.puedeEntregarMonografia && (!mono || mono.status !== 'UPLOADED')) pending.push('Entregar monografía');
+        }
+        for (const type of ADMIN_DOCUMENTS) {
+            const state = administrativeStatus(latest.get(type));
+            if (admin && state === 'EN_REVISION') pending.push(`Revisar documento ${type}`);
+            if (admin && type <= 5 && state !== 'APROBADO' && state !== 'EN_REVISION') pending.push(`Documentación inicial ${type} pendiente`);
+            if ((student || (role === 'coordina' && [7, 8].includes(type))) && ['PENDIENTE_DE_ENTREGA', 'CAMBIOS_SOLICITADOS'].includes(state)) {
+                pending.push(`${state === 'CAMBIOS_SOLICITADOS' ? 'Corregir' : 'Entregar'} documento ${type}`);
+            }
+        }
+        if (student && mono?.status === 'UPLOADED' && (mono.revision?.esperandoCambios || mono.fileStatus === 'CHANGE_REQUESTED')) pending.push('Corregir monografía y solicitar revisión al mismo docente');
+        if (role && mono?.status === 'UPLOADED' && reviewStatus(mono) === 'PENDING' && !mono.revision?.esperandoCambios && revisionOf(mono).etapa === role) pending.push('Revisar monografía');
+        const latestRequest = requests.find(item => item.ternaId === terna.ternaId);
+        const state = latestRequest ? latestRequest.resultado?.clasificacion ||
+            (latestRequest.estado === 'SOLICITADA' && new Date(latestRequest.venceEn) <= now ? 'VENCIDA' : latestRequest.estado) :
+            terna.defensa ? 'PROGRAMADA_HEREDADA' : defenseRequirements(row, ownedFiles, now).habilitada ? 'PENDIENTE_DE_SOLICITUD' : 'NO_HABILITADA';
+        if (student && ['PENDIENTE_DE_SOLICITUD', 'RECHAZADA', 'VENCIDA', 'CANCELADA'].includes(state) && defenseRequirements(row, ownedFiles, now).habilitada) pending.push('Solicitar defensa');
+        if (admin && monografia === 'APROBADA' && !terna.defensa) pending.push('Dar seguimiento académico a la defensa');
+        if (latestRequest && role) {
+            if (state === 'SOLICITADA' && !latestRequest.confirmaciones.some(item => String(item.docenteId) === String(user.userId))) pending.push('Aceptar o rechazar propuesta de defensa');
+            if (state === 'PROGRAMADA' && role === 'coordina') pending.push('Confirmar realización de defensa después de su horario');
+            if (latestRequest.realizacion && !latestRequest.resultado && !latestRequest.evaluaciones.some(item => String(item.docenteId) === String(user.userId))) pending.push('Registrar evaluación individual');
+            if (role === 'coordina' && !latestRequest.resultado && latestRequest.evaluaciones.length === 3) pending.push('Registrar resultado académico');
+        }
+        return { ternaId: terna.ternaId, rol: role || null, practica: practice, monografia, defensa: { estado: state,
+            puedeSolicitar: !terna.defensa && !latestRequest?.resultado &&
+                !['SOLICITADA', 'PROGRAMADA', 'PENDIENTE_DE_EVALUACION'].includes(state) && defenseRequirements(row, ownedFiles, now).habilitada,
+            confirmaciones: latestRequest?.confirmaciones.length || 0, evaluaciones: latestRequest?.evaluaciones.length || 0,
+            fecha: latestRequest?.fecha || terna.defensa?.fecha || null,
+            venceEn: state === 'SOLICITADA' ? latestRequest.venceEn : null,
+            autorizacionPendiente: Boolean(latestRequest?.resultado?.autorizacionPendiente),
+            advertencias: ['PROGRAMADA', 'PENDIENTE_DE_EVALUACION'].includes(state) ? defenseRequirements(row, ownedFiles, now).pendientes : [] }, pendientes: pending };
+    });
 }
 
 module.exports = { getResumen, getResumenDocente, getResumenAlumno };
