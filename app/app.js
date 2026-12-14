@@ -55,5 +55,6 @@ App.use('/api/dashboard', dashboardRoutes);
 App.use('/api/horario', require('./routes/horarioDisponibilidadRoutes'));
 App.use('/api/cargas/importar', require('./routes/cargaImportRoutes'));
 App.use('/api/cargaDocumental', require('./routes/cargaDocumentalRoutes'));
+App.use('/api/comentarios', require('./routes/comentarioRoutes'));
 
 module.exports = App;
