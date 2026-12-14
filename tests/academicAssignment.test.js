@@ -229,7 +229,7 @@ test.each(['0801A', 'OTRA'])('coincidencia con sección %s: advertencia sin impe
     expect(preview.filas[0].advertencias.filter(message => message.startsWith('Coincidencia académica'))).toHaveLength(1);
     expect(preview.filas[0].advertencias.join(' ')).toContain('LUN, MAR, MIE, JUE');
     expect(preview.filas[0].advertencias.join(' ')).toContain('asignación 1');
-    expect(await importer.confirm([importRow(next)], 'P', 'COMP')).toMatchObject({ insertados: 4 });
+    expect(await importer.confirm([importRow(next)], 'P', 'COMP')).toMatchObject({ insertados: 1 });
 });
 
 test('una advertencia académica no oculta un conflicto docente posterior ni persiste parcialmente', async () => {
@@ -283,7 +283,7 @@ test('lote con coincidencia académica conserva origen, días, advertencia y con
     expect(preview.filas[1].advertencias.filter(message => message.startsWith('Coincidencia académica'))).toEqual([
         expect.stringContaining('fila 1')
     ]);
-    expect(await importer.confirm(source, 'P', 'COMP')).toMatchObject({ insertados: 8,
+    expect(await importer.confirm(source, 'P', 'COMP')).toMatchObject({ insertados: 2,
         advertencias: [expect.stringContaining('LUN, MAR, MIE, JUE')] });
 });
 
@@ -376,7 +376,7 @@ describe('coordinación con driver sintético de bloqueos (no certifica MySQL)',
                 importer.confirm([{ ...source, codigo: 'PLAN-MT101', docenteId: 'B' }], 'P', 'COMP') :
                 service.saveManual({ ...second, id_periodo: 'P' })]);
         expect(results.filter(result => result.status === 'fulfilled')).toHaveLength(kind === 'docente' ? 1 : 2);
-        expect(rows).toHaveLength(kind === 'confirmaciones' ? 4 : kind === 'bloque' ? 2 : kind === 'manual-importación' ? 5 : 1);
+        expect(rows).toHaveLength(kind === 'bloque' || kind === 'manual-importación' ? 2 : 1);
         if (kind === 'bloque') expect(results[1].value.warning).toContain('Coincidencia académica');
         if (kind === 'manual-importación') expect(results[1].value.advertencias).toContainEqual(expect.stringContaining('Coincidencia académica'));
         if (kind === 'confirmaciones') expect(results[1].value).toMatchObject({ insertados: 0, duplicados: 4 });

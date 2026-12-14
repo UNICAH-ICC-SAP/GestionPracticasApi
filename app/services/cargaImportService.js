@@ -18,6 +18,20 @@ function exactRetry(a, b) {
         a.hora_inicio.slice(0, 5) === b.hora_inicio.slice(0, 5) && a.hora_final.slice(0, 5) === b.hora_final.slice(0, 5);
 }
 
+// Validation uses daily segments; persistence retains academic ranges. Never
+// combine different source rows or curricular associations, or bridge a gap.
+function academicRanges(segments) {
+    const ranges = [];
+    for (const segment of segments.slice().sort((a, b) => a.id_ccb - b.id_ccb || a.dia_inicio - b.dia_inicio)) {
+        const previous = ranges[ranges.length - 1];
+        if (previous && previous.id_ccb === segment.id_ccb && previous.dia_final + 1 === segment.dia_inicio) {
+            previous.dia_final = segment.dia_final;
+            previous.dias_semana.push(...segment.dias_semana);
+        } else ranges.push({ ...segment, dias_semana: [...segment.dias_semana] });
+    }
+    return ranges;
+}
+
 function importedSpecial(row, course, period, days) {
     const ordinaryDays = course.creditos === 3 ? [1, 2, 3, 4] : course.creditos === 4 ? [1, 2, 3, 4, 5] : null;
     const duration = (Date.parse(`2000-01-01T${row.hora_final}:00Z`) - Date.parse(`2000-01-01T${row.hora_inicio}:00Z`)) / 60000;
@@ -50,8 +64,12 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
     const scheduled = await db.terna.findAll({ attributes: ['ternaId', 'defensa'], transaction });
     const teacherMap = new Map(teachers.map(teacher => [String(teacher.docenteId), teacher]));
     const courseMap = snapshot.courses;
-    const records = snapshot.assignments;
+    const records = snapshot.assignments.flatMap(record => scheduleError(record) ? [record] : record.dias_semana.map(day => ({
+        ...record, dia_inicio: day, dia_final: day, dias_semana: [day],
+        retryObservation: record.dias_semana.length > 1 ? record.observacion : undefined
+    })));
     const pending = [];
+    const validationPending = [];
     const output = [];
     let duplicates = 0;
     let omitted = 0;
@@ -128,9 +146,10 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
                             if (!warnings.includes(warning)) warnings.push(warning);
                         }
                     });
-                    const others = [...records, ...pending, ...generated];
+                    const others = [...records, ...validationPending, ...generated];
                     coincidences.push(...academicCoincidences(record, others));
-                    if (others.some(candidate => exactRetry(candidate, record))) {
+                    if (others.some(candidate => exactRetry(candidate, record) &&
+                        (candidate.retryObservation === undefined || candidate.retryObservation === record.observacion))) {
                         duplicates++;
                         if (!errors.length) classification = 'Duplicidad';
                         continue;
@@ -151,7 +170,10 @@ async function prepare(rows, id_periodo, facultadId, transaction) {
                     generated.push(record);
                 }
             }
-            if (!errors.length) pending.push(...generated);
+            if (!errors.length) {
+                validationPending.push(...generated);
+                pending.push(...academicRanges(generated));
+            }
         }
         warnings.push(...academicWarnings(coincidences));
         if (errors.length && classification === 'Válida') classification = !course || !matching.length ? 'Identidad académica no resuelta' : 'Datos estructuralmente inválidos';

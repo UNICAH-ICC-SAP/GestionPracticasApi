@@ -144,9 +144,9 @@ test('like manual assignment, another teacher may teach a parallel section of th
     db.detalle_periodo.findAll.mockResolvedValue([manualAssignment]);
     const result = await service.prepare([eveningRow], 'III-2026', 'INF');
     expect(result.filas[0].errores).toEqual([]);
-    expect(result.registros).toHaveLength(4);
-    expect(result.registros.map(record => record.dia_inicio)).toEqual([1, 2, 3, 4]);
-    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toEqual({ insertados: 4, duplicados: 0 });
+    expect(result.registros).toHaveLength(1);
+    expect(result.registros.map(record => [record.dia_inicio, record.dia_final])).toEqual([[1, 4]]);
+    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toEqual({ insertados: 1, duplicados: 0 });
 });
 
 test('parallel sections of the same class in the file do not conflict when their teachers differ', async () => {
@@ -159,7 +159,7 @@ test('parallel sections of the same class in the file do not conflict when their
     const result = await service.confirm([
         eveningRow, { ...eveningRow, docenteId: '5722', nombre_docente: 'Otro docente', seccion: '1703' }
     ], 'III-2026', 'INF');
-    expect(result.insertados).toBe(8);
+    expect(result.insertados).toBe(2);
 });
 
 test('a teacher assigned to another section remains a real conflict on each overlapping day', async () => {
@@ -180,7 +180,7 @@ test('two simultaneous file sections cannot reuse the same teacher', async () =>
     expect(result.filas[0].errores).toEqual([]);
     expect(result.filas[1].errores).toHaveLength(4);
     expect(result.filas[1].errores.every(error => /Duplicidad|se superpone|Conflicto en el bloque/.test(error))).toBe(true);
-    expect(result.registros).toHaveLength(4);
+    expect(result.registros).toHaveLength(1);
 });
 
 test('otra clase del mismo bloque con docente diferente permite persistir con advertencia académica', async () => {
@@ -193,9 +193,9 @@ test('otra clase del mismo bloque con docente diferente permite persistir con ad
     expect(result.filas[0].errores).toEqual([]);
     expect(result.filas[0].clasificacion).toBe('Válida');
     expect(result.filas[0].advertencias).toContainEqual(expect.stringContaining('IF102, sección 1701'));
-    expect(result.registros).toHaveLength(4);
+    expect(result.registros).toHaveLength(1);
     const confirmed = await service.confirm([eveningRow], 'III-2026', 'INF');
-    expect(confirmed).toMatchObject({ insertados: 4, advertencias: [expect.stringContaining('Coincidencia académica')] });
+    expect(confirmed).toMatchObject({ insertados: 1, advertencias: [expect.stringContaining('Coincidencia académica')] });
 });
 
 test.each([
@@ -212,7 +212,7 @@ test.each([
     }]);
     const result = await service.prepare([eveningRow], 'III-2026', 'INF');
     expect(result.filas[0].errores.length > 0).toBe(conflict);
-    expect(result.registros).toHaveLength(conflict ? 0 : 4);
+    expect(result.registros).toHaveLength(conflict ? 0 : 1);
 });
 
 test('a busy teacher in another career and block still conflicts', async () => {
@@ -227,7 +227,7 @@ test('overlapping hours on unassigned days do not conflict with a manual day ran
     db.detalle_periodo.findAll.mockResolvedValue([{ ...manualAssignment, docenteId: '9599', dia_inicio: 5, dia_final: 6 }]);
     const result = await service.prepare([eveningRow], 'III-2026', 'INF');
     expect(result.filas[0].errores).toEqual([]);
-    expect(result.registros).toHaveLength(4);
+    expect(result.registros).toHaveLength(1);
 });
 
 test('academic load can be imported without declared availability', async () => {
@@ -236,7 +236,7 @@ test('academic load can be imported without declared availability', async () => 
     expect(result.filas[0].errores).toEqual([]);
     expect(result.registros.length).toBeGreaterThan(0);
     expect(db.horario_disponibilidad.findAll).not.toHaveBeenCalled();
-    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toEqual({ insertados: 4, duplicados: 0 });
+    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toEqual({ insertados: 1, duplicados: 0 });
 });
 
 test('importar preserva reservas y declaraciones; advierte del cruce y bloquea mediante la asignación real', async () => {
@@ -245,7 +245,7 @@ test('importar preserva reservas y declaraciones; advierte del cruce y bloquea m
     const preview = await service.prepare([eveningRow], 'III-2026', 'INF');
     expect(preview.filas[0].errores).toEqual([]);
     expect(preview.filas[0].advertencias.join(' ')).toContain('Conflicto con defensa de terna 700');
-    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toMatchObject({ insertados: 4, duplicados: 0,
+    expect(await service.confirm([eveningRow], 'III-2026', 'INF')).toMatchObject({ insertados: 1, duplicados: 0,
         advertencias: [expect.stringContaining('Conflicto con defensa de terna 700')] });
     const inserted = db.detalle_periodo.bulkCreate.mock.calls[0][0];
     const { effectiveClass } = require('../app/services/availabilityRules');
@@ -275,7 +275,7 @@ test.each([1, 2])('a teacher may teach multiple classes in block %s when their t
     const result = await service.confirm([eveningRow, {
         ...eveningRow, codigo: 'INF1-IF102', seccion: '1751', hora_inicio: '17:50', hora_final: '18:40'
     }], 'III-2026', 'INF');
-    expect(result.insertados).toBe(8);
+    expect(result.insertados).toBe(2);
 });
 
 test.each([1, 2])('a teacher cannot teach overlapping classes even when the second class belongs to block %s', async block => {
