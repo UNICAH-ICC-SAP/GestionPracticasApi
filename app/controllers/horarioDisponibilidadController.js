@@ -13,6 +13,14 @@ async function effective(req, res) {
     }
 }
 
+async function classes(req, res) {
+    try {
+        return res.status(200).send(await availabilityService.classes(req.user, req.query.docenteId, req.query.fecha));
+    } catch (error) {
+        return res.status(error.status || 500).send({ message: error.status ? error.message : 'No se pudo consultar la ocupación académica.' });
+    }
+}
+
 function identity(req, source) {
     const docenteId = source.docenteId;
     if (!docenteId || ![1, 2].includes(Number(req.user.roleId)) ||
@@ -77,4 +85,4 @@ async function replace(req, res, deleting) {
     }
 }
 
-module.exports = { get, effective, upsert: (req, res) => replace(req, res, false), deleteAll: (req, res) => replace(req, res, true) };
+module.exports = { get, effective, classes, upsert: (req, res) => replace(req, res, false), deleteAll: (req, res) => replace(req, res, true) };

@@ -2,6 +2,42 @@
 
 const db = require('../config/db');
 const { validDate, effectiveClass, overlap, subtract } = require('./availabilityRules');
+const { effectiveSchedule } = require('./classScheduleService');
+
+async function classes(user, docenteId, fecha) {
+    if (![1, 2].includes(Number(user.roleId)) || typeof docenteId !== 'string' || !docenteId.trim() ||
+        (Number(user.roleId) !== 1 && String(user.userId) !== docenteId)) {
+        throw { status: 403, message: 'Solo puedes consultar tu propia disponibilidad.' };
+    }
+    if (!validDate(fecha)) throw { status: 400, message: 'Fecha no válida.' };
+    const monday = new Date(`${fecha}T12:00:00Z`);
+    monday.setUTCDate(monday.getUTCDate() - ((monday.getUTCDay() || 7) - 1));
+    const dates = Array.from({ length: 6 }, (_, index) => {
+        const date = new Date(monday);
+        date.setUTCDate(date.getUTCDate() + index);
+        return date.toISOString().slice(0, 10);
+    });
+    const [assignments, periods] = await Promise.all([
+        db.detalle_periodo.findAll({ where: { docenteId }, include: [{ model: db.carrera_clase_bloque, as: 'ccb',
+            include: [{ model: db.clases }] }] }),
+        db.periodos.findAll()
+    ]);
+    const projected = assignments.flatMap(instance => {
+        const row = instance.get ? instance.get({ plain: true }) : instance;
+        if (String(row.docenteId) !== docenteId) return [];
+        const period = periods.find(item => item.id_periodo === row.id_periodo);
+        // The same daily rule used by defenses resolves metadata, discontinuous days and validity.
+        const days = dates.flatMap((date, index) => effectiveClass(row, period, date) ? [index + 1] : []);
+        if (!days.length) return [];
+        const schedule = effectiveSchedule({ ...row, creditos: row.creditos ?? row.ccb?.clase?.creditos }, period);
+        return [{ asignacionId: row.id_detalle, seccion: row.seccion, periodo: row.id_periodo,
+            claseId: row.ccb?.clase?.id_clase || '', clase: row.ccb?.clase?.nombre_clase || '',
+            inicio: row.hora_inicio, fin: row.hora_final, dias: days,
+            creditos: typeof schedule.creditos === 'number' && Number.isInteger(schedule.creditos) && schedule.creditos >= 0
+                ? schedule.creditos : null }];
+    });
+    return { docenteId, fecha, desde: dates[0], hasta: dates[5], clases: projected, zonaHoraria: 'America/Tegucigalpa' };
+}
 
 async function get(user, docenteId, fecha) {
     if (![1, 2].includes(Number(user.roleId)) || !docenteId ||
@@ -43,4 +79,4 @@ async function academicDefenseWarning(schedules, period, transaction) {
     return conflicts.length ? `La carga coincide con defensas: ${conflicts.map(row => `terna ${row.ternaId}, ${row.defensa.fecha} ${row.defensa.inicio}–${row.defensa.fin}`).join('; ')}. Se conservan carga y reservas; requiere resolución administrativa.` : '';
 }
 
-module.exports = { get, academicDefenseWarning };
+module.exports = { get, classes, academicDefenseWarning };
