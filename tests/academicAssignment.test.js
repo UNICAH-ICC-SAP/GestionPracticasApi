@@ -4,7 +4,7 @@ jest.mock('../app/config/db', () => ({
     Sequelize: require('sequelize'), sequelize: { transaction: jest.fn(), getQueryInterface: jest.fn() },
     facultad: { findAll: jest.fn() }, docente: { findAll: jest.fn() }, terna: { findAll: jest.fn() },
     periodos: { findOne: jest.fn(), findByPk: jest.fn(), findAll: jest.fn() }, clases: { findAll: jest.fn() },
-    carrera_clase_bloque: { findAll: jest.fn() }, detalle_periodo: { findAll: jest.fn(), create: jest.fn(), bulkCreate: jest.fn() }
+    carrera_clase_bloque: { findAll: jest.fn() }, detalle_periodo: { findAll: jest.fn(), create: jest.fn(), bulkCreate: jest.fn(), destroy: jest.fn() }
 }));
 const db = require('../app/config/db');
 const rules = require('../app/services/classScheduleService');
@@ -380,5 +380,66 @@ describe('coordinación con driver sintético de bloqueos (no certifica MySQL)',
         if (kind === 'bloque') expect(results[1].value.warning).toContain('Coincidencia académica');
         if (kind === 'manual-importación') expect(results[1].value.advertencias).toContainEqual(expect.stringContaining('Coincidencia académica'));
         if (kind === 'confirmaciones') expect(results[1].value).toMatchObject({ insertados: 0, duplicados: 4 });
+    });
+});
+
+describe('GP-UI-001 UI-08: composición real manual/importador, con persistencia simulada', () => {
+    function persist() {
+        db.detalle_periodo.create.mockImplementation(async values => {
+            const row = { ...values, id_detalle: rows.length + 1, save: jest.fn() }; rows.push(row); return row;
+        });
+        db.detalle_periodo.bulkCreate.mockImplementation(async values => {
+            values.forEach(value => rows.push({ ...value, id_detalle: rows.length + 1, save: jest.fn() }));
+        });
+    }
+    const source = input => ({ ...input, codigo: `PLAN-${input.id_clase}`, dias: 'LUN MAR MIE JUE',
+        creditos: String(input.creditos), horario_especial: input.horario_especial ? 'SI' : 'NO' });
+    test.each(['manual-importador', 'importador-manual'])('%s conserva registros previos y admite otra franja sin disponibilidad declarada', async order => {
+        const first = configure({ candidate: base, existing: [] }); persist();
+        const second = { ...first, hora_inicio: '09:00', hora_final: '09:50', seccion: '0901' };
+        if (order === 'manual-importador') await service.saveManual(first);
+        else await importer.confirm([source(first)], 'P', base.facultadId);
+        const original = JSON.stringify(rows);
+        if (order === 'manual-importador') await importer.confirm([source(second)], 'P', base.facultadId);
+        else await service.saveManual(second);
+        expect(rows).toHaveLength(2);
+        expect(JSON.stringify(rows.slice(0, 1))).toBe(original);
+        expect(rows.map(row => [row.dia_inicio, row.dia_final])).toEqual([[1, 4], [1, 4]]);
+        expect(rows.every(row => rules.publicAssignment(row, period).dias_semana.join(',') === '1,2,3,4')).toBe(true);
+    });
+    test.each(['manual-importador', 'importador-manual'])('%s rechaza nueva asignación conflictiva sin sobrescribir registros', async order => {
+        const first = configure({ candidate: base, existing: [] }); persist();
+        if (order === 'manual-importador') await service.saveManual(first);
+        else await importer.confirm([source(first)], 'P', base.facultadId);
+        const original = JSON.stringify(rows);
+        if (order === 'manual-importador') await expect(importer.confirm([source({ ...first, observacion: 'Cambio no autorizado' })], 'P', base.facultadId)).rejects.toMatchObject({ status: 409 });
+        else await expect(service.saveManual(first)).rejects.toMatchObject({ kind: 'DUPLICIDAD' });
+        expect(JSON.stringify(rows)).toBe(original);
+        expect(rows[0].save).not.toHaveBeenCalled();
+    });
+    test('eliminación explícita respeta período, sección e identidad física; no utiliza el último período', async () => {
+        db.periodos.findOne.mockResolvedValue({ id_periodo: 'OLD' });
+        db.detalle_periodo.findAll.mockResolvedValue([{ id_detalle: 42 }]);
+        db.detalle_periodo.destroy.mockResolvedValue(1);
+        const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+        await controller.deleteSection({ query: { id_clase: 'C1', seccion: 'A', id_periodo: 'OLD', id_detalle: '42' } }, res);
+        expect(db.periodos.findOne).toHaveBeenCalledWith(expect.objectContaining({ where: { id_periodo: 'OLD' } }));
+        expect(db.detalle_periodo.findAll).toHaveBeenCalledWith(expect.objectContaining({ where: { id_periodo: 'OLD', id_detalle: 42, seccion: 'A' },
+            include: [expect.objectContaining({ where: { id_clase: 'C1' } })] }));
+        expect(db.detalle_periodo.destroy).toHaveBeenCalledWith({ where: { id_detalle: [42], id_periodo: 'OLD', seccion: 'A' } });
+        expect(res.status).toHaveBeenCalledWith(200);
+    });
+    test.each([{ id_periodo: 'OLD' }, { id_detalle: '42' }, { id_periodo: 'OLD', id_detalle: 'undefined' }, { id_periodo: 'OLD', id_detalle: '0' }])(
+        'contexto parcial o inválido no elimina registros: %p', async query => {
+            const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+            await controller.deleteSection({ query: { id_clase: 'C1', seccion: 'A', ...query } }, res);
+            expect(res.status).toHaveBeenCalledWith(400); expect(db.detalle_periodo.destroy).not.toHaveBeenCalled();
+        });
+    test('la firma anterior sin contexto conserva el comportamiento público', async () => {
+        db.detalle_periodo.findAll.mockResolvedValue([{ id_detalle: 1 }, { id_detalle: 2 }]);
+        const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+        await controller.deleteSection({ query: { id_clase: 'C1', seccion: 'A' } }, res);
+        expect(db.periodos.findOne.mock.calls[0][0]).not.toHaveProperty('where');
+        expect(db.detalle_periodo.destroy).toHaveBeenCalledWith({ where: { id_detalle: [1, 2] } });
     });
 });

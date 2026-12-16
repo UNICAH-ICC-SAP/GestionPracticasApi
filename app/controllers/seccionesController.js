@@ -81,7 +81,7 @@ async function saveSection(req, res, updating) {
 
 async function deleteSection(req, res) {
     try {
-        const { id_clase, seccion } = req.query;
+        const { id_clase, seccion, id_periodo, id_detalle } = req.query;
 
         // Validar parámetros requeridos
         if (!id_clase || !seccion) {
@@ -90,8 +90,15 @@ async function deleteSection(req, res) {
             });
         }
 
+        const explicit = id_periodo !== undefined || id_detalle !== undefined;
+        if (explicit && (typeof id_periodo !== 'string' || !/^[A-Za-z0-9-]{1,10}$/.test(id_periodo) ||
+            typeof id_detalle !== 'string' || !/^[1-9]\d*$/.test(id_detalle) || !Number.isSafeInteger(Number(id_detalle)))) {
+            return res.status(400).json({ message: 'Selecciona el período y la asignación exacta que deseas eliminar.' });
+        }
+
         // 1. Obtener el periodo actual
         const periodo = await Periodo.findOne({
+            ...(explicit ? { where: { id_periodo } } : {}),
             attributes: ['id_periodo'],
             order: [['fecha_final', 'DESC']],
             limit: 1
@@ -110,7 +117,8 @@ async function deleteSection(req, res) {
             }],
             where: {
                 id_periodo: periodo.id_periodo,
-                seccion: seccion
+                seccion: seccion,
+                ...(explicit ? { id_detalle: Number(id_detalle) } : {})
             }
         });
 
@@ -124,7 +132,8 @@ async function deleteSection(req, res) {
         const idsAEliminar = registrosAEliminar.map(registro => registro.id_detalle);
         await DetallePeriodo.destroy({
             where: {
-                id_detalle: idsAEliminar
+                id_detalle: idsAEliminar,
+                ...(explicit ? { id_periodo: periodo.id_periodo, seccion } : {})
             }
         });
 
