@@ -151,4 +151,23 @@ db.file.belongsTo(db.users, {
 require('../models/cargaDocumentalModels')(db);
 require('../models/practicaModels')(db);
 
+db.cargaCatalogoRevision = require('../models/cargaCatalogoRevisionModel')(db.sequelize);
+db.cargaCatalogoPeriodo = require('../models/cargaCatalogoPeriodoModel')(db.sequelize);
+db.informeGestionDocente = require('../models/informeGestionDocenteModel')(db.sequelize);
+const reportRestrict = { onDelete: 'RESTRICT', onUpdate: 'RESTRICT' };
+db.cargaCatalogoPeriodo.belongsTo(db.periodos, { foreignKey: 'id_periodo', ...reportRestrict });
+db.cargaCatalogoPeriodo.belongsTo(db.cargaCatalogoRevision, { foreignKey: 'revision', ...reportRestrict });
+for (const [field, target] of [['documentoId', db.cargaDocumento], ['cargaId', db.cargaReserva],
+    ['autorId', db.docente], ['versionBaseId', db.cargaVersion], ['solicitudId', db.cargaEvento]]) {
+    db.informeGestionDocente.belongsTo(target, { as: `${field}Relacion`, foreignKey: field, ...reportRestrict });
+}
+
+db.informeGestionClase = require('../models/informeGestionClaseModel')(db.sequelize);
+db.informeGestionClaseEvidencia = require('../models/informeGestionClaseEvidenciaModel')(db.sequelize);
+for (const [field, target] of [['documentoId', db.cargaDocumento], ['cargaId', db.cargaReserva],
+    ['autorId', db.docente], ['versionBaseId', db.cargaVersion], ['solicitudId', db.cargaEvento]]) {
+    db.informeGestionClase.belongsTo(target, { as: `${field}Relacion`, foreignKey: field, ...reportRestrict });
+}
+db.informeGestionClaseEvidencia.belongsTo(db.informeGestionClase, { foreignKey: 'informeId', ...reportRestrict });
+
 module.exports = db;

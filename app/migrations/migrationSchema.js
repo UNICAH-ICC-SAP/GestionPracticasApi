@@ -23,13 +23,15 @@ function enumValues(type) {
 }
 
 function columnMatches(column, attribute) {
-    const type = String(column.type).toUpperCase();
+    const type = String(column.type).toUpperCase().replace(/\b(INT|INTEGER|SMALLINT)\(\d+\)/g, '$1');
     const expected = attribute.type;
     const key = expected.key;
-    const compatible = key === 'INTEGER' ? /^INT(?:EGER)?(?:\(\d+\))?$/.test(type)
+    const compatible = key === 'INTEGER' ? type === (expected.options?.unsigned ? 'INTEGER UNSIGNED' : 'INT') ||
+        type === (expected.options?.unsigned ? 'INT UNSIGNED' : 'INTEGER')
         : key === 'UUID' ? type === 'CHAR(36)' : key === 'BOOLEAN' ? /^(?:TINYINT\(1\)|BOOLEAN)$/.test(type)
             : key === 'DATEONLY' ? type === 'DATE' : key === 'DATE' ? /^DATETIME(?:\(0\))?$/.test(type)
-                : key === 'ENUM' ? enumValues(column.type).join('|') === expected.values.join('|')
+                : key === 'DOUBLE PRECISION' ? /^(?:DOUBLE|DOUBLE PRECISION)$/.test(type)
+                    : key === 'ENUM' ? enumValues(column.type).join('|') === expected.values.join('|')
                     : type === expected.toSql().toUpperCase();
     return compatible && column.allowNull === !(attribute.primaryKey || attribute.allowNull === false) &&
         Boolean(column.primaryKey) === Boolean(attribute.primaryKey) &&
@@ -71,13 +73,21 @@ function createContracts(sequelize) {
     comments.changes = ['modulo', ...documentFields];
     comments.additions = documentFields;
     comments.indexes = [documentIndex];
-    return [
+    const contracts = [
         { id: 'addSeccionesObservacion', tables: [legacy('detalle_periodo', ['observacion'])] },
         { id: 'addDocumentWorkflow', tables: [legacy('archivo', ['revision']), legacy('terna', ['defensa'])] },
         { id: 'addCargaDocumental', tables: ['carga_documento', 'carga_evento', 'carga_reserva', 'carga_version'].map(complete) },
         { id: 'addPracticaLifecycle', tables: ['practica', 'defensa_solicitud', 'correo_evento'].map(complete) },
         { id: 'addDocumentObservations', tables: [comments] }
     ];
+    // Los registros aislados heredados conservan sus contratos; el registro de producción incluye los tres modelos B01.
+    if (sequelize.models.informe_gestion_docente || sequelize.models.carga_catalogo_revision || sequelize.models.carga_catalogo_periodo) {
+        contracts.push({ id: 'addCargaDocenteReports', tables: ['carga_catalogo_revision', 'carga_catalogo_periodo', 'informe_gestion_docente'].map(complete) });
+    }
+    if (sequelize.models.informe_gestion_clase || sequelize.models.informe_gestion_clase_evidencia) {
+        contracts.push({ id: 'addCargaClaseReports', tables: ['informe_gestion_clase', 'informe_gestion_clase_evidencia'].map(complete) });
+    }
+    return contracts;
 }
 
 async function readSchema(sequelize) {
@@ -123,7 +133,7 @@ async function readSchema(sequelize) {
 const quote = name => '`' + name.replaceAll('`', '``') + '`';
 const restrict = rule => ['RESTRICT', 'NO ACTION'].includes(rule);
 
-async function inspectMigration(sequelize, contract, snapshot) {
+async function inspectMigration(sequelize, contract, snapshot, plannedTables = new Set()) {
     const pending = [], issues = [];
     let applied = 0;
     const fail = message => issues.push(message);
@@ -174,7 +184,7 @@ async function inspectMigration(sequelize, contract, snapshot) {
         for (const link of table.links) {
             const target = snapshot.tables.get(link.target);
             const targetAttribute = Object.values(sequelize.models).find(model => model.tableName === link.target)?.getAttributes()[link.key];
-            const planned = contract.tables.some(item => item.name === link.target && !item.required);
+            const planned = plannedTables.has(link.target) || contract.tables.some(item => item.name === link.target && !item.required);
             if (!target && !planned) { fail(`Falta la dependencia física ${link.target}.${link.key}.`); continue; }
             if (target) {
                 const column = target.columns[link.key];

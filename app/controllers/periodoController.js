@@ -11,37 +11,11 @@ module.exports = {
 };
 
 async function insert(req, res) {
-    const periodo = req.body;
-
-    const fechaInicio = new Date(periodo.fecha_inicio); 
-
-    const anioInicio = fechaInicio.getUTCFullYear();
-
-    const id_periodo = `${periodo.id_periodo}-${anioInicio}`;
-
     try {
-        const existingPeriodo = await Periodo.findOne({
-            where: { id_periodo: id_periodo }
-        });
-
-        if (existingPeriodo) {
-            return res.status(400).send({
-                message: `El período con ID '${id_periodo}' ya existe y no puede ser guardado.`
-            });
-        }
-
-        const data = await Periodo.create({
-            id_periodo: id_periodo,
-            fecha_inicio: periodo.fecha_inicio,
-            fecha_final: periodo.fecha_final
-        });
-
-        res.status(200).send(data);
+        return res.status(200).send(await periodoService.insert(req.body));
     } catch (error) {
-        console.error(error);
-        res.status(500).send({
-            message: error.message || "Sucedió un error al insertar el registro de Periodo"
-        });
+        const status = [400, 409].includes(error.status) ? error.status : 500;
+        return res.status(status).send({ message: status === 500 ? 'No se pudo crear el período.' : error.message });
     }
 }
 

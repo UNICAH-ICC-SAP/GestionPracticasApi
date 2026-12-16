@@ -1,6 +1,24 @@
 'use strict';
 
 const db = require('../config/db');
+const catalog = require('./cargaCatalogoService');
+
+async function insert(body) {
+    if (!body || !isValidDate(body.fecha_inicio) || !isValidDate(body.fecha_final) || body.fecha_inicio > body.fecha_final ||
+        typeof body.id_periodo !== 'string' || !body.id_periodo.trim()) {
+        throw Object.assign(new Error('Indica un período y fechas oficiales válidas.'), { status: 400 });
+    }
+    const id_periodo = `${body.id_periodo}-${body.fecha_inicio.slice(0, 4)}`;
+    if (id_periodo.length > 10) throw Object.assign(new Error('Identificador de período no válido.'), { status: 400 });
+    return db.sequelize.transaction(async transaction => {
+        if (await db.periodos.findByPk(id_periodo, { transaction })) {
+            throw Object.assign(new Error(`El período con ID '${id_periodo}' ya existe y no puede ser guardado.`), { status: 400 });
+        }
+        const period = await db.periodos.create({ id_periodo, fecha_inicio: body.fecha_inicio, fecha_final: body.fecha_final }, { transaction });
+        await catalog.establish(period, transaction);
+        return period;
+    });
+}
 
 function isValidDate(value) {
     if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -31,4 +49,4 @@ async function updateFechas(idPeriodo, fechas) {
     };
 }
 
-module.exports = { updateFechas };
+module.exports = { updateFechas, insert };

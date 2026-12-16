@@ -1,6 +1,7 @@
 'use strict';
 
 const path = require('path');
+const crypto = require('crypto');
 const { validateFile, fail } = require('./cargaDocumentalRules');
 let storage;
 
@@ -61,4 +62,54 @@ async function signedDownload(version, descargar) {
     return downloadUrl;
 }
 
-module.exports = { objectName, signedUpload, verify, signedDownload, validSignature };
+async function verifyGenerated(reservation, expectedHash) {
+    const metadata = await verify(reservation);
+    const [bytes] = await bucket().file(reservation.objeto, { generation: metadata.generacion }).download();
+    if (crypto.createHash('sha256').update(bytes).digest('hex') !== expectedHash) {
+        fail(409, 'El PDF almacenado no corresponde a la preparación registrada.');
+    }
+    return metadata;
+}
+
+async function storeGenerated(reservation, bytes, expectedHash) {
+    if (!Buffer.isBuffer(bytes) || bytes.length !== reservation.tamano ||
+        crypto.createHash('sha256').update(bytes).digest('hex') !== expectedHash || !validSignature(bytes, 'application/pdf')) {
+        fail(409, 'No se pudo reproducir el PDF de la preparación registrada.');
+    }
+    try {
+        await bucket().file(reservation.objeto).save(bytes, { resumable: false, validation: 'crc32c',
+            contentType: 'application/pdf', preconditionOpts: { ifGenerationMatch: 0 } });
+    } catch (error) {
+        // Un PUT previo pudo completarse aunque se perdiera su respuesta. No sobrescribir.
+        if (Number(error.code) !== 412) throw error;
+    }
+    return verifyGenerated(reservation, expectedHash);
+}
+
+function evidenceObject(asignacionId, informeId, evidenciaId, file) {
+    validateFile(file);
+    return `Gestion_Practicas/Carga_Docente/${asignacionId}/GESTION_CLASE/evidencias/${informeId}/${evidenciaId}${path.extname(file.nombre).toLowerCase()}`;
+}
+
+async function readEvidence(evidence) {
+    const metadata = await verify(evidence);
+    if (evidence.generacion && evidence.generacion !== metadata.generacion) fail(409, 'Cambió la generación de una evidencia verificada.');
+    if (evidence.checksum && evidence.checksum !== metadata.checksum) fail(409, 'Cambió el checksum de la evidencia.');
+    const [bytes] = await bucket().file(evidence.objeto, { generation: metadata.generacion }).download();
+    if (bytes.length !== evidence.tamano || !validSignature(bytes, evidence.mime)) fail(400, 'La evidencia no corresponde al tamaño o formato autorizado.');
+    const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+    if (evidence.sha256 && evidence.sha256 !== sha256) fail(409, 'El hash de la evidencia no coincide.');
+    return { ...metadata, sha256, bytes };
+}
+
+async function copyEvidence(source, target) {
+    const content = await readEvidence(source);
+    try {
+        await bucket().file(target.objeto).save(content.bytes, { resumable: false, validation: 'crc32c',
+            contentType: target.mime, preconditionOpts: { ifGenerationMatch: 0 } });
+    } catch (error) { if (Number(error.code) !== 412) throw error; }
+    const copied = await readEvidence({ ...target, sha256: content.sha256 });
+    return copied;
+}
+
+module.exports = { objectName, signedUpload, verify, signedDownload, validSignature, storeGenerated, verifyGenerated, evidenceObject, readEvidence, copyEvidence };

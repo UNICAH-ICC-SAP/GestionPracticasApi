@@ -5,6 +5,8 @@ const db = require('../config/db');
 const { isAdmin } = require('./accessService');
 const storage = require('./cargaDocumentalStorageService');
 const rules = require('./cargaDocumentalRules');
+const catalog = require('./cargaCatalogoService');
+const reportRules = require('./informeGestionDocenteRules');
 
 const plain = row => row?.get ? row.get({ plain: true }) : row;
 const same = (a, b) => (a || null) === (b || null);
@@ -27,7 +29,8 @@ async function context(user, asignacionId, transaction) {
     const period = await db.periodos.findByPk(assignment.id_periodo, { attributes: ['id_periodo', 'fecha_inicio', 'fecha_final'], transaction });
     const teacher = await db.docente.findByPk(assignment.docenteId, { attributes: ['docenteId', 'nombre', 'estadoDocente'], transaction });
     if (!period || !teacher) rules.fail(409, 'La asignación no tiene docente o período válidos.');
-    return { assignment, period, teacher, user, actorRole, transaction };
+    const catalogo = await catalog.get(period, transaction);
+    return { assignment, period, teacher, user, actorRole, transaction, catalogo };
 }
 
 function assertDocument(doc, ctx) {
@@ -37,7 +40,7 @@ function assertDocument(doc, ctx) {
 }
 
 async function document(ctx, tipo, create = false) {
-    rules.documentType(tipo);
+    rules.documentType(tipo, ctx.catalogo.tipos);
     let doc = await db.cargaDocumento.findOne({ where: { asignacionId: ctx.assignment.id_detalle, tipo }, transaction: ctx.transaction });
     assertDocument(doc, ctx);
     if (!doc && create) doc = await db.cargaDocumento.create({ documentoId: crypto.randomUUID(),
@@ -57,7 +60,7 @@ async function event(ctx, doc, tipo, mensaje, versionId = null, solicitudId = nu
 
 function versionDto(row, events) {
     const version = plain(row);
-    return { versionId: version.versionId, numero: version.numero, nombre: version.nombre, mime: version.mime,
+    return { versionId: version.versionId, cargaId: version.cargaId, numero: version.numero, nombre: version.nombre, mime: version.mime,
         tamano: version.tamano, confirmadaEn: version.confirmadaEn, autorId: version.autorId,
         motivo: version.motivo || null, solicitudId: version.solicitudId || null,
         aprobaciones: events.filter(e => e.tipo === 'APROBACION' && e.versionId === version.versionId) };
@@ -65,17 +68,21 @@ function versionDto(row, events) {
 
 async function snapshot(ctx, now = new Date()) {
     const documents = [];
-    for (const type of rules.DOCUMENT_TYPES) {
+    for (const type of ctx.catalogo.tipos) {
         const doc = await document(ctx, type.tipo);
         const events = doc ? (await db.cargaEvento.findAll({ where: { documentoId: doc.documentoId },
             order: [['fecha', 'ASC'], ['eventoId', 'ASC']], transaction: ctx.transaction })).map(plain) : [];
         const versions = doc ? await db.cargaVersion.findAll({ where: { documentoId: doc.documentoId },
             order: [['numero', 'DESC']], transaction: ctx.transaction }) : [];
-        const history = versions.map(v => versionDto(v, events));
+        const forms = doc && type.tipo === 'GESTION_CLASE' && db.informeGestionClase ? await db.informeGestionClase.findAll({
+            where: { documentoId: doc.documentoId }, transaction: ctx.transaction
+        }) : [];
+        const history = versions.map(v => ({ ...versionDto(v, events), ...(type.tipo === 'GESTION_CLASE' ? { formulario: forms.some(form => form.cargaId === v.cargaId) } : {}) }));
         const current = history.find(v => v.versionId === doc?.versionActualId) || null;
         const deadline = doc?.limitePuntualidad || (type.tipo === 'JORNALIZACIONES' ? rules.periodWindow(ctx.period, now).deadline : null);
         const restriction = rules.uploadRestriction(type.tipo, doc, ctx.teacher, ctx.period, now);
-        documents.push({ ...type, documentoId: doc?.documentoId || null, estado: doc?.estado || 'PENDIENTE',
+        documents.push({ ...type, modalidad: type.tipo === reportRules.TYPE || (type.tipo === 'GESTION_CLASE' && ctx.catalogo.revision === 2) ? 'FORMULARIO' : 'ARCHIVO',
+            documentoId: doc?.documentoId || null, estado: doc?.estado || 'PENDIENTE',
             primeraEntrega: doc?.primeraEntrega || null, ultimaSustitucion: doc?.ultimaSustitucion || null,
             puntualidad: doc?.puntualidad || (type.tipo === 'JORNALIZACIONES' ? 'SIN_ENTREGA' : 'NO_APLICA'),
             limitePuntualidad: deadline, actualizadoFueraPlazo: Boolean(deadline && doc?.ultimaSustitucion &&
@@ -93,11 +100,12 @@ async function snapshot(ctx, now = new Date()) {
     return { asignacion: { asignacionId: ctx.assignment.id_detalle, docenteId: ctx.assignment.docenteId,
         docenteNombre: ctx.teacher.nombre, periodo: ctx.assignment.id_periodo, seccion: ctx.assignment.seccion,
         facultadId: block?.facultadId || null, clase: clase?.nombre_clase || null },
+        catalogo: { revision: ctx.catalogo.revision, tipos: ctx.catalogo.tipos.map(type => type.tipo) },
         documentos: documents, indicadores: {
             entregados: documents.filter(d => d.versionActual).length,
             aprobados: documents.filter(d => d.estado === 'APROBADO').length,
             correcciones: documents.filter(d => d.estado === 'CORRECCION_SOLICITADA').length,
-            tardios: documents.filter(d => d.puntualidad === 'TARDIA').length, total: 5
+            tardios: documents.filter(d => d.puntualidad === 'TARDIA').length, total: documents.length
         } };
 }
 
@@ -113,6 +121,7 @@ async function get(user, id) {
 async function reserve(user, id, tipo, body, now = new Date()) {
     return inAssignment(user, id, async ctx => {
         if (ctx.actorRole !== 'DOCENTE') rules.fail(403, 'Solo el docente responsable puede entregar documentos.');
+        if (tipo === reportRules.TYPE || (tipo === 'GESTION_CLASE' && ctx.catalogo.revision === 2)) rules.fail(400, 'Este documento se prepara mediante su formulario digital.');
         const file = rules.validateFile(body.archivo);
         const doc = await document(ctx, tipo, true);
         const restriction = rules.uploadRestriction(tipo, doc, ctx.teacher, ctx.period, now);
@@ -131,6 +140,7 @@ async function reserve(user, id, tipo, body, now = new Date()) {
 
 async function confirm(user, id, tipo, body, now) {
     rules.validId(body.cargaId);
+    const time = () => typeof now === 'function' ? now() : now || new Date();
     return inAssignment(user, id, async ctx => {
         if (ctx.actorRole !== 'DOCENTE') rules.fail(403, 'Solo el docente responsable puede confirmar una entrega.');
         const doc = await document(ctx, tipo);
@@ -139,17 +149,27 @@ async function confirm(user, id, tipo, body, now) {
         }, transaction: ctx.transaction });
         if (!reservation) rules.fail(404, 'La carga autorizada no existe para este documento.');
         // Reintentar una confirmación ya aplicada no crea otra versión ni otro evento.
-        if (reservation.versionConfirmadaId) return snapshot(ctx, now);
-        const restriction = rules.uploadRestriction(tipo, doc, ctx.teacher, ctx.period, now || new Date());
+        if (reservation.versionConfirmadaId) return snapshot(ctx, time());
+        const restriction = rules.uploadRestriction(tipo, doc, ctx.teacher, ctx.period, time());
         if (restriction) rules.fail(409, restriction);
         if (!same(reservation.versionBaseId, doc.versionActualId) || !same(reservation.solicitudId, doc.solicitudActivaId)) {
             rules.fail(409, 'El documento o la solicitud cambió durante la carga. Consulta la versión vigente antes de reintentar.');
         }
-        const metadata = await storage.verify(reservation);
+        const formModel = tipo === reportRules.TYPE ? db.informeGestionDocente : tipo === 'GESTION_CLASE' ? db.informeGestionClase : null;
+        const form = formModel ? await formModel.findOne({
+            where: { cargaId: reservation.cargaId, documentoId: doc.documentoId, autorId: String(user.userId) }, transaction: ctx.transaction
+        }) : null;
+        if (tipo === reportRules.TYPE && !form) rules.fail(409, 'La carga no tiene un informe académico asociado.');
+        if (form && tipo === 'GESTION_CLASE') await require('./informeGestionClaseEvidenceService').verifyConfirmed(ctx, form);
+        const metadata = form ? await storage.verifyGenerated(reservation, form.pdfSha256) : await storage.verify(reservation);
         // La entrega se fecha después de verificar GCS, no al recibir la petición.
-        const confirmedAt = now || new Date();
+        const confirmedAt = time();
         const confirmedRestriction = rules.uploadRestriction(tipo, doc, ctx.teacher, ctx.period, confirmedAt);
         if (confirmedRestriction) rules.fail(409, confirmedRestriction);
+        if (form && reportRules.institutionalDay(confirmedAt) !== form.fechaPdf) {
+            rules.fail(409, 'La fecha cambió. Reanuda la entrega del formulario para conservar los datos y renovar su PDF.');
+        }
+        if (form && confirmedAt >= new Date(reservation.expiraEn)) rules.fail(409, 'Reanuda el formulario para renovar su reserva vencida.');
         const current = doc.versionActualId ? await db.cargaVersion.findByPk(doc.versionActualId, { transaction: ctx.transaction }) : null;
         const version = await db.cargaVersion.create({ versionId: crypto.randomUUID(), documentoId: doc.documentoId,
             numero: current ? current.numero + 1 : 1, objeto: reservation.objeto, nombre: reservation.nombre,
@@ -222,4 +242,5 @@ async function download(user, id, tipo, versionId, descargar) {
     });
 }
 
-module.exports = { get, reserve, confirm, observe, review, download };
+// Coordinación interna de formularios: reutiliza la misma autorización y transacción documental.
+module.exports = { get, reserve, confirm, observe, review, download, inAssignment, document };

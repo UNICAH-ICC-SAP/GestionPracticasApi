@@ -17,8 +17,8 @@ function fail(status, message) {
     throw Object.assign(new Error(message), { status });
 }
 
-function documentType(tipo) {
-    const result = DOCUMENT_TYPES.find(item => item.tipo === tipo);
+function documentType(tipo, types = DOCUMENT_TYPES) {
+    const result = types.find(item => item.tipo === tipo);
     if (!result) fail(400, 'Tipo documental no válido.');
     return result;
 }
