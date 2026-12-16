@@ -2,6 +2,49 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [1.9.0](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/compare/v1.4.14...v1.9.0) (2026-12-16)
+
+
+### Features
+
+* **academic-calendar:** expose effective weekly classes [INC-04] ([44ebad8](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/44ebad835b7d5fb19adeb14fc8a9daa81328593c))
+* **academic-documents:** integrate versioned teaching reports ([81e0b26](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/81e0b262ab135c72fee3e0a3bbbd9952ec1598da))
+* adicion de configuraciones para modelos de archivos ([a7297c1](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/a7297c1c4ec1eb32a589e0d03a73945d66a6e836))
+* adicion modelo, controlado y rutas para gestion de archivos, configuracion de gcp y token ([53e336f](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/53e336fb9f1d1fe181b4097b7bf45cf781077efa))
+* **carga:** fix columna ([bac9d87](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/bac9d871294416aa7b9b64c64de50ab446465922))
+* **carga:** fix comportamiento carga docente ([f45b2d7](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/f45b2d763318dadfd56fbbd6949eda3812bef4cc))
+* **carga:** funcionalidad para crear carga doceente a partir de pdf ([e38a76e](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/e38a76e20917d63c9f7673f6bc9763273feb6795))
+* **dashboard:** `GP-FUN-005` expose practice indicators ([26ed68f](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/26ed68f79afdddccbead061c90825ad73d79ec81))
+* **dashboard:** agrega informes estadísticos por perfil ([a72e7c4](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/a72e7c4d291430023bb29dd853ae40b602b1ec7a))
+* documentacion estudiante y mejoras en control de routas por roles y permisos ([0d96e7d](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/0d96e7d08a74738129739f2370d3912e06db95c2))
+* **documentacion:** `GP-FUN-002` add academic document workflow ([46256a2](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/46256a209f18fd09aebac5cb7d2189f5c71c4e3f))
+* implemenacion de mejoras para cargas academicas y horarios ([115aa6d](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/115aa6d3d1f77303e32393e2ee065d06bae32ccd))
+* implementacion de flujo de ternas y disponibilidad de horario ([ad3354c](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/ad3354c8d6093040f3cc7d1d35930fd02e0a444f))
+* mejoras en procesos ([7ee325f](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/7ee325fe590ea2d2d5164963117c967741b7760b))
+* mejoras en rutas y controladores ([5abd6a1](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/5abd6a18209fe3ff20084401d9190ba52f8ae059))
+* mejoras en rutas y controladores de ternas ([5bf9e54](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/5bf9e54b6d639442de315f6bbe7d4986dd405ece))
+* **pagos:** `GP-FUN-003` add defense payment reporting ([10d032c](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/10d032c978b9e8cd91be0e2e9ba76bc1e195dc95))
+* **periodos:** permite editar las fechas de los períodos ([3863541](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/3863541d2e7e65b2784847f7f41902678828a164))
+* **practicas:** `GP-FUN-005/R01` integrate academic workflow ([02c6694](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/02c6694046fde5171d106036647d4ece6124ccb5))
+* **practicas:** `GP-FUN-005` add lifecycle and defense rules ([e11e3fa](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/e11e3fafeb8b592bc59cf8017cd3637eb65cc84b))
+
+
+### Bug Fixes
+
+* **academic-assignments:** preserve exact section and catalog contracts ([4e2829d](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/4e2829da418d05d675f945c699757d1141998d53))
+* **academic-import:** preserve assignment ranges [INC-01] ([d7a7c33](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/d7a7c33cd5b502f464f04d2b7f67d55f31dea8a3))
+* **academic-observations:** restore authorized comments [INC-02] ([2f88fd1](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/2f88fd14634c8cbee8ab0405316a2da832e39f9e))
+* **academic-recovery:** consolidate assignment fragments [INC-03] ([4d413db](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/4d413db1ff76529580f869cec6097524ca983fcf))
+* **asignaciones:** `GP-FUN-003/R01` unify schedules and validation ([21c2331](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/21c2331fadcc021b1382cda94c7651e09c6d5bd2))
+* **auth:** permite ingresar nuevamente tras vencer la sesión ([5d96889](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/5d968893356ac8753fb6de877ed41189e70bb117))
+* cambios y mejoras ([d6b7f02](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/d6b7f0252db839aaf408791199b2c3ccb9503a23))
+* correcciones para onrender ([271811c](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/271811c276c7dfd4ebddead4ddf723663e689c7e))
+* deploy ([c370a8f](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/c370a8f074fac0c95d96e05943eeea87b6a82bb4))
+* **docentes:** corrige altas, correos y edición de docentes ([cc954b1](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/cc954b1436b4e33c6477a19d97387b3db5204348))
+* errores en consultas ([8451193](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/8451193084478ebc2a913bd86780c71ccfb1a1d6))
+* **monografia:** protege aprobaciones y registra turnos de revisión ([034fa6e](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/034fa6e9993fa31b94b235e27b67624b0bab1330))
+* permissions ([7ff6f4f](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/commit/7ff6f4fcc808541d3a1ec014c6f430d96b648ae9))
+
 ## [1.8.0](https://github.com/UNICAH-ICC-SAP/GestionPracticasApi/compare/v1.7.0...v1.8.0) (2026-05-10)
 
 
