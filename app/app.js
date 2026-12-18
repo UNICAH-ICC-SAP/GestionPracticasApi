@@ -10,7 +10,6 @@ App.use(
     })
 );
 
-App.use(cors())
 App.use(express.json({ limit: '50mb' }));
 App.use(express.urlencoded({ extended: false, limit: '50mb' }));
 
